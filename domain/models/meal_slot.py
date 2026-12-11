@@ -4,6 +4,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from domain.models.enums import HeadcountSource, SlotCode
+from domain.models.member_meal_routine import MemberRoutineOccurrence
 from domain.models.meal_item import MealItem
 
 
@@ -14,6 +15,7 @@ class MealSlot(BaseModel):
     headcount_source: HeadcountSource | None = None
     member_ids: list[UUID] = Field(default_factory=list)
     items: list[MealItem] = Field(default_factory=list)
+    routine_occurrences: list[MemberRoutineOccurrence] = Field(default_factory=list, exclude=True)
 
     @field_validator("slot_code", mode="before")
     @classmethod

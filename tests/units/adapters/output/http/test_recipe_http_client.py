@@ -164,8 +164,8 @@ def test_ingredient_snapshot_supports_flat_catalog_fields():
     )
 
     assert snapshot.ingredient_uuid == UUID(str(ingredient_uuid))
-    assert snapshot.quantity == 0
-    assert snapshot.unit == ""
+    assert snapshot.quantity is None
+    assert snapshot.unit is None
     assert snapshot.rayon == "Épicerie"
     assert snapshot.group == "Céréales"
     assert snapshot.supplier_uuid is None

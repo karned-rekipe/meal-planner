@@ -72,12 +72,54 @@ L'agent dispose des outils suivants pour couvrir le même périmètre :
 
 Les outils d'écriture exigent une authentification. Les mises à jour et suppressions prennent `expected_version` pour le verrouillage optimiste.
 
+## Habitudes récurrentes par membre
+
+Une `MemberMealRoutine` décrit une consommation récurrente appartenant à une personne nommée. Elle référence soit une recette Recipe, soit un ensemble d'ingrédients normalisés par UUID. Le nombre de répétitions est explicite et une quantité d'ingrédient absente n'est jamais estimée : la projection courses produit alors un avertissement `to_check`.
+
+Les occurrences ne sont pas copiées durablement dans les items manuels du planning. Elles sont matérialisées sur l'horizon demandé après résolution des présences, avec un UUID déterministe, une provenance `generated`, le membre, la routine et la date. Cette projection rend les recalculs idempotents et garantit qu'un changement de présence, de période ou de routine ne supprime aucun item manuel.
+
+Une exception `skip` est persistée dans la routine pour désactiver une occurrence précise. Sa suppression remet l'occurrence sous calcul automatique. Les modifications d'une routine conservent ses exceptions locales ; un rafraîchissement explicite permet de reprendre les snapshots et libellés détenus par Recipe.
+
+### Contrat REST
+
+| Besoin | Méthode et route |
+|---|---|
+| Lister les routines | `GET /v1/member-meal-routines/?member_id={uuid}` |
+| Créer une routine | `POST /v1/member-meal-routines/` |
+| Lire une routine | `GET /v1/member-meal-routines/{uuid}` |
+| Modifier une routine | `PUT /v1/member-meal-routines/{uuid}` |
+| Supprimer une routine | `DELETE /v1/member-meal-routines/{uuid}` |
+| Désactiver une occurrence | `POST /v1/member-meal-routines/{uuid}/exceptions` |
+| Restaurer le calcul automatique | `DELETE /v1/member-meal-routines/{uuid}/exceptions/{date}` |
+| Rafraîchir la source Recipe | `POST /v1/member-meal-routines/{uuid}/refresh-source` |
+| Prévisualiser occurrences et courses | `GET /v1/member-meal-routines/{uuid}/preview?date_from=...&date_to=...` |
+
+Les écritures existantes exigent `If-Match`. La lecture du calendrier expose les occurrences dans `MealSlot.routine_occurrences`, séparément de `MealSlot.items` pour que l'interface puisse les regrouper sans masquer les recettes principales.
+
+### Outils MCP
+
+- `list_member_meal_routines`
+- `get_member_meal_routine`
+- `create_member_meal_routine`
+- `update_member_meal_routine`
+- `delete_member_meal_routine`
+- `skip_member_routine_occurrence`
+- `restore_member_routine_occurrence`
+- `refresh_member_meal_routine_source`
+- `preview_member_meal_routine`
+- `get_meal_calendar`
+- `get_calendar_shopping_projection`
+
+La projection courses agrège les unités compatibles tout en conservant une ligne de provenance `member_routine` par occurrence. Une routine et un item manuel représentant le même besoin restent donc deux intentions traçables. Les unités incompatibles restent séparées et produisent un avertissement.
+
 ## Calendrier scolaire officiel
 
 La source par défaut est le jeu de données `fr-en-calendrier-scolaire` du portail open data de l'Éducation nationale. Deux variables permettent de surcharger la source sans stocker de secret :
 
 - `SCHOOL_VACATION_CALENDAR_API_URL`
 - `SCHOOL_VACATION_CALENDAR_DATASET`
+
+La durée d'une lecture du calendrier ou d'un aperçu de routine est limitée à 366 jours par défaut afin d'éviter une matérialisation non bornée. Cette limite peut être ajustée avec `MEAL_PLANNER_MAX_CALENDAR_DAYS` (entier strictement positif).
 
 La synchronisation utilise la zone configurée si le payload n'en fournit pas. Par défaut, elle couvre du 1er janvier de l'année courante au 31 décembre de l'année courante + 2.
 
