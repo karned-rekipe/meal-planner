@@ -1,4 +1,5 @@
 import asyncio
+import unicodedata
 from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 from uuid import UUID
@@ -68,6 +69,45 @@ DAY_OF_WEEK_BY_INDEX: tuple[DayOfWeek, ...] = (
 
 def _repository_uuid(value: UUID) -> UUID7:
     return UUID7(str(value))
+
+
+def _unit_token(value: str) -> str:
+    """Return a comparison token while retaining the original unit for unknown values."""
+    decomposed = unicodedata.normalize("NFD", value.strip().casefold())
+    without_accents = "".join(char for char in decomposed if not unicodedata.combining(char))
+    return "".join(char for char in without_accents if char.isalnum())
+
+
+def _normalise_shopping_unit(unit: str) -> tuple[str, float]:
+    """Map deterministic unit aliases and physical conversions to shopping units.
+
+    Ambiguous culinary quantities deliberately remain unchanged: a pinch, a
+    generic unit, a bunch, and a piece are not safely convertible without an
+    ingredient-specific rule.
+    """
+    cleaned = unit.strip()
+    token = _unit_token(cleaned)
+
+    if token in {"x", "piece"}:
+        return "pièce", 1.0
+    if token == "boite":
+        return "boîte", 1.0
+    if token == "gousse":
+        return "gousse", 1.0
+    if token in {"cac", "cc", "cuillereacafe"}:
+        return "c. à café", 1.0
+    if token in {"cas", "cs", "cuillereasoupe"}:
+        return "c. à soupe", 1.0
+
+    mass_factors = {"mg": 0.001, "g": 1.0, "kg": 1000.0}
+    if token in mass_factors:
+        return "g", mass_factors[token]
+
+    volume_factors = {"ml": 0.1, "cl": 1.0, "l": 100.0, "litre": 100.0}
+    if token in volume_factors:
+        return "cl", volume_factors[token]
+
+    return cleaned, 1.0
 
 
 def _strip_slot_code(value: object) -> object:
@@ -742,8 +782,9 @@ class MealPlanService(BaseService[MealPlan]):
                     headcount = self._item_headcount(item, slot.headcount, item.recipe_snapshot.servings_default)
                     scale_factor = headcount / item.recipe_snapshot.servings_default
                     for ingredient in item.recipe_snapshot.ingredients:
-                        key = (str(ingredient.ingredient_uuid), ingredient.unit)
-                        units_by_ingredient.setdefault(key[0], set()).add(ingredient.unit)
+                        unit, conversion_factor = _normalise_shopping_unit(ingredient.unit)
+                        key = (str(ingredient.ingredient_uuid), unit)
+                        units_by_ingredient.setdefault(key[0], set()).add(unit)
                         entry = grouped.setdefault(
                             key,
                             {
@@ -754,10 +795,10 @@ class MealPlanService(BaseService[MealPlan]):
                                 "supplier_uuid": str(ingredient.supplier_uuid) if ingredient.supplier_uuid is not None else None,
                                 "season_months": ingredient.season_months,
                                 "lines": [],
-                                "aggregated": {"quantity": 0.0, "unit": ingredient.unit},
+                                "aggregated": {"quantity": 0.0, "unit": unit},
                             },
                         )
-                        scaled_quantity = ingredient.quantity * scale_factor
+                        scaled_quantity = ingredient.quantity * scale_factor * conversion_factor
                         entry["lines"].append(
                             {
                                 "source_type": "recipe",
@@ -765,7 +806,7 @@ class MealPlanService(BaseService[MealPlan]):
                                 "slot_date": slot.date.isoformat(),
                                 "slot_code": slot.slot_code,
                                 "scaled_quantity": scaled_quantity,
-                                "unit": ingredient.unit,
+                                "unit": unit,
                                 "scale_factor": scale_factor,
                                 "headcount": headcount,
                             },
@@ -773,8 +814,9 @@ class MealPlanService(BaseService[MealPlan]):
                         entry["aggregated"]["quantity"] += scaled_quantity
                 elif item.item_type == MealItemType.INGREDIENT and item.ingredient_uuid is not None and item.ingredient_unit:
                     headcount = self._item_headcount(item, slot.headcount, 1)
-                    key = (str(item.ingredient_uuid), item.ingredient_unit)
-                    units_by_ingredient.setdefault(key[0], set()).add(item.ingredient_unit)
+                    unit, conversion_factor = _normalise_shopping_unit(item.ingredient_unit)
+                    key = (str(item.ingredient_uuid), unit)
+                    units_by_ingredient.setdefault(key[0], set()).add(unit)
                     entry = grouped.setdefault(
                         key,
                         {
@@ -785,10 +827,10 @@ class MealPlanService(BaseService[MealPlan]):
                             "supplier_uuid": None,
                             "season_months": [],
                             "lines": [],
-                            "aggregated": {"quantity": 0.0, "unit": item.ingredient_unit},
+                            "aggregated": {"quantity": 0.0, "unit": unit},
                         },
                     )
-                    quantity = (item.ingredient_quantity or 0) * headcount
+                    quantity = (item.ingredient_quantity or 0) * headcount * conversion_factor
                     entry["lines"].append(
                         {
                             "source_type": "ingredient",
@@ -796,7 +838,7 @@ class MealPlanService(BaseService[MealPlan]):
                             "slot_date": slot.date.isoformat(),
                             "slot_code": slot.slot_code,
                             "scaled_quantity": quantity,
-                            "unit": item.ingredient_unit,
+                            "unit": unit,
                             "scale_factor": headcount,
                             "headcount": headcount,
                         },
