@@ -22,7 +22,10 @@ from domain.models.enums import (
 from domain.exceptions import InvalidMealPlanOperation, SchoolVacationCalendarUnavailable
 from domain.models.household_member import HouseholdMember
 from domain.models.household_schedule import HouseholdSchedule, HouseholdScheduleRule
+from domain.models.meal_item import MealItem
+from domain.models.meal_slot import MealSlot
 from domain.models.recipe_snapshot import RecipeSnapshot
+from domain.models.recipe_snapshot import RecipeSnapshotIngredient
 from domain.models.school_vacation_period import SchoolVacationPeriod
 from tests.units.factories import meal_plan as build_meal_plan
 
@@ -55,6 +58,102 @@ class EmptySchoolVacationCalendarClient:
 @pytest.fixture
 def service(repo, logger):
     return MealPlanService(repo, logger)
+
+
+def _shopping_projection_plan(*, ingredient_uuid, quantities_and_units: list[tuple[float, str]]):
+    def recipe_item(position: int, quantity: float, unit: str) -> MealItem:
+        recipe_uuid = uuid7()
+        return MealItem(
+            position=position,
+            item_type=MealItemType.RECIPE,
+            recipe_uuid=recipe_uuid,
+            recipe_snapshot=RecipeSnapshot(
+                recipe_uuid=recipe_uuid,
+                title=f"Recette {position + 1}",
+                servings_default=1,
+                ingredients=[
+                    RecipeSnapshotIngredient(
+                        ingredient_uuid=ingredient_uuid,
+                        name="Ingrédient test",
+                        quantity=quantity,
+                        unit=unit,
+                    ),
+                ],
+                snapshot_taken_at=datetime.now(timezone.utc),
+            ),
+        )
+
+    items = [recipe_item(position, quantity, unit) for position, (quantity, unit) in enumerate(quantities_and_units)]
+    return build_meal_plan(
+        date_start=date(2026, 1, 5),
+        date_end=date(2026, 1, 5),
+        slots=[MealSlot(date=date(2026, 1, 5), slot_code="lunch", headcount=1, items=items)],
+    )
+
+
+def test_shopping_projection_normalises_count_unit_aliases(service):
+    ingredient_uuid = uuid7()
+    projection = service._build_projection_for_plan(
+        _shopping_projection_plan(
+            ingredient_uuid=ingredient_uuid,
+            quantities_and_units=[(2, "x"), (3, "pièce")],
+        ),
+    )
+
+    assert projection["warnings"] == []
+    assert len(projection["ingredients"]) == 1
+    ingredient = projection["ingredients"][0]
+    assert ingredient["aggregated"] == {"quantity": 5.0, "unit": "pièce"}
+    assert [line["unit"] for line in ingredient["lines"]] == ["pièce", "pièce"]
+
+
+def test_shopping_projection_converts_exact_volume_units(service):
+    ingredient_uuid = uuid7()
+    projection = service._build_projection_for_plan(
+        _shopping_projection_plan(
+            ingredient_uuid=ingredient_uuid,
+            quantities_and_units=[(100, "ml"), (2, "cl"), (1, "L")],
+        ),
+    )
+
+    assert projection["warnings"] == []
+    assert len(projection["ingredients"]) == 1
+    ingredient = projection["ingredients"][0]
+    assert ingredient["aggregated"] == {"quantity": 112.0, "unit": "cl"}
+    assert [line["unit"] for line in ingredient["lines"]] == ["cl", "cl", "cl"]
+
+
+def test_shopping_projection_converts_exact_mass_units(service):
+    ingredient_uuid = uuid7()
+    projection = service._build_projection_for_plan(
+        _shopping_projection_plan(
+            ingredient_uuid=ingredient_uuid,
+            quantities_and_units=[(1, "kg"), (500, "g"), (500, "mg")],
+        ),
+    )
+
+    assert projection["warnings"] == []
+    assert len(projection["ingredients"]) == 1
+    assert projection["ingredients"][0]["aggregated"] == {"quantity": 1500.5, "unit": "g"}
+
+
+def test_shopping_projection_keeps_warning_for_ambiguous_units(service):
+    ingredient_uuid = uuid7()
+    projection = service._build_projection_for_plan(
+        _shopping_projection_plan(
+            ingredient_uuid=ingredient_uuid,
+            quantities_and_units=[(100, "g"), (1, "pièce")],
+        ),
+    )
+
+    assert {item["aggregated"]["unit"] for item in projection["ingredients"]} == {"g", "pièce"}
+    assert projection["warnings"] == [
+        {
+            "code": "unit_mismatch",
+            "ingredient_uuid": str(ingredient_uuid),
+            "details": "g vs pièce",
+        },
+    ]
 
 
 async def test_create_and_read(service):
