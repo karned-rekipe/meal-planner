@@ -53,24 +53,32 @@ class DuckDBMemberMealRoutineRepository(
         return routine
 
     async def save(self, routine: MemberMealRoutine, expected_version: int) -> MemberMealRoutine:
-        existing = await self.read(routine.uuid)
-        if existing is None or existing.is_deleted or existing.version != expected_version:
+        row = self._entity_to_row(routine)
+        sets = ", ".join(f"{key} = ?" for key in row if key != "uuid")
+        values = [value for key, value in row.items() if key != "uuid"]
+        values.extend([str(routine.uuid), expected_version])
+        updated = self._fetch(
+            f"UPDATE {self._table} SET {sets} "  # nosec B608
+            "WHERE uuid = ? AND version = ? AND deleted_at IS NULL RETURNING uuid",
+            values,
+        )
+        if not updated:
             raise VersionConflict(
                 f"MemberMealRoutine {routine.uuid} version mismatch: expected {expected_version}",
             )
-        return await self.update(routine)
+        self._persist()
+        return routine
 
     async def delete_with_expected(self, uuid: StdUUID, expected_version: int) -> None:
-        existing = await self.read(UUID(str(uuid)))
-        if existing is None or existing.is_deleted or existing.version != expected_version:
+        now = datetime.now(timezone.utc).isoformat()
+        deleted = self._fetch(
+            f"UPDATE {self._table} "  # nosec B608
+            "SET deleted_at = ?, updated_at = ?, version = ? "
+            "WHERE uuid = ? AND version = ? AND deleted_at IS NULL RETURNING uuid",
+            [now, now, expected_version + 1, str(uuid), expected_version],
+        )
+        if not deleted:
             raise VersionConflict(
                 f"MemberMealRoutine {uuid} version mismatch: expected {expected_version}",
             )
-        deleted = existing.model_copy(
-            update={
-                "deleted_at": datetime.now(timezone.utc),
-                "updated_at": datetime.now(timezone.utc),
-                "version": existing.version + 1,
-            },
-        )
-        await self.update(deleted)
+        self._persist()
