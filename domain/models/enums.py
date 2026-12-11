@@ -19,6 +19,19 @@ class MealItemType(StrEnum):
     MIXED = "mixed"
 
 
+class MemberRoutineSourceType(StrEnum):
+    RECIPE = "recipe"
+    INGREDIENTS = "ingredients"
+
+
+class MemberRoutineExceptionKind(StrEnum):
+    SKIP = "skip"
+
+
+class OccurrenceProvenance(StrEnum):
+    GENERATED = "generated"
+
+
 class PreparationTimerStatus(StrEnum):
     RUNNING = "running"
     PAUSED = "paused"

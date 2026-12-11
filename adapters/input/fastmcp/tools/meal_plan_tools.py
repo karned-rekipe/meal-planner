@@ -16,6 +16,12 @@ from adapters.input.schemas.meal_plan_schema import (
     meal_plan_to_summary,
     meal_plan_update_payload_to_domain,
 )
+from adapters.input.schemas.member_meal_routine_schema import (
+    MemberMealRoutinePayload,
+    MemberMealRoutineSchema,
+    MemberRoutineOccurrenceExceptionPayload,
+    MemberRoutinePreviewSchema,
+)
 from adapters.input.schemas.household_schedule_schema import (
     HouseholdSchoolZoneUpdateSchema,
     HouseholdScheduleUpdateSchema,
@@ -185,6 +191,27 @@ class MealPlanMCP:
             return await service.build_shopping_projection(to_uuid6(StdUUID(uuid)))
 
         @self._mcp.tool
+        async def get_meal_calendar(
+            date_from: date,
+            date_to: date,
+            ctx: fastmcp.Context | None = None,
+        ) -> dict:
+            """Read the household calendar with attendance and generated member routine occurrences."""
+            await inject_tenant_uri(ctx)
+            result = await service.get_calendar(date_from, date_to)
+            return MealPlanSchema.model_validate(result).model_dump(mode="json")
+
+        @self._mcp.tool
+        async def get_calendar_shopping_projection(
+            date_from: date,
+            date_to: date,
+            ctx: fastmcp.Context | None = None,
+        ) -> dict:
+            """Build a shopping projection including applicable member routines for a calendar period."""
+            await inject_tenant_uri(ctx)
+            return await service.build_calendar_shopping_projection(date_from, date_to)
+
+        @self._mcp.tool
         async def get_tenant_preferences(ctx: fastmcp.Context | None = None) -> dict:
             """Read tenant food preferences."""
             await inject_tenant_uri(ctx)
@@ -308,6 +335,140 @@ class MealPlanMCP:
             await inject_tenant_uri(ctx)
             await service.delete_household_member(to_uuid6(StdUUID(uuid)), expected_version)
             return {"deleted": True}
+
+        @self._mcp.tool
+        async def list_member_meal_routines(
+            member_id: str | None = None,
+            ctx: fastmcp.Context | None = None,
+        ) -> list[dict]:
+            """List recurring consumptions, optionally for one named household member."""
+            await inject_tenant_uri(ctx)
+            routines = await service.list_member_meal_routines(
+                to_uuid6(StdUUID(member_id)) if member_id is not None else None,
+            )
+            return [
+                MemberMealRoutineSchema.model_validate(routine, from_attributes=True).model_dump(mode="json")
+                for routine in routines
+            ]
+
+        @self._mcp.tool
+        async def get_member_meal_routine(
+            uuid: str,
+            ctx: fastmcp.Context | None = None,
+        ) -> dict:
+            """Read one member recurring consumption and its local exceptions."""
+            await inject_tenant_uri(ctx)
+            routine = await service.get_member_meal_routine(to_uuid6(StdUUID(uuid)))
+            return MemberMealRoutineSchema.model_validate(routine, from_attributes=True).model_dump(mode="json")
+
+        @self._mcp.tool
+        async def create_member_meal_routine(
+            payload: MemberMealRoutinePayload,
+            ctx: fastmcp.Context | None = None,
+        ) -> dict:
+            """Create a recurring recipe or normalized ingredient consumption for a named member."""
+            await require_auth_mcp(ctx)
+            await inject_tenant_uri(ctx)
+            routine = await service.create_member_meal_routine(payload.to_domain())
+            return MemberMealRoutineSchema.model_validate(routine, from_attributes=True).model_dump(mode="json")
+
+        @self._mcp.tool
+        async def update_member_meal_routine(
+            uuid: str,
+            expected_version: int,
+            payload: MemberMealRoutinePayload,
+            ctx: fastmcp.Context | None = None,
+        ) -> dict:
+            """Replace a member recurring consumption while preserving occurrence exceptions."""
+            await require_auth_mcp(ctx)
+            await inject_tenant_uri(ctx)
+            routine = await service.update_member_meal_routine(
+                to_uuid6(StdUUID(uuid)),
+                payload.to_domain(),
+                expected_version,
+            )
+            return MemberMealRoutineSchema.model_validate(routine, from_attributes=True).model_dump(mode="json")
+
+        @self._mcp.tool
+        async def delete_member_meal_routine(
+            uuid: str,
+            expected_version: int,
+            ctx: fastmcp.Context | None = None,
+        ) -> dict:
+            """Delete a member routine so future generated occurrences disappear without touching manual items."""
+            await require_auth_mcp(ctx)
+            await inject_tenant_uri(ctx)
+            await service.delete_member_meal_routine(to_uuid6(StdUUID(uuid)), expected_version)
+            return {"deleted": True}
+
+        @self._mcp.tool
+        async def skip_member_routine_occurrence(
+            uuid: str,
+            expected_version: int,
+            payload: MemberRoutineOccurrenceExceptionPayload,
+            ctx: fastmcp.Context | None = None,
+        ) -> dict:
+            """Skip one generated occurrence; the exception survives later reconciliations."""
+            await require_auth_mcp(ctx)
+            await inject_tenant_uri(ctx)
+            routine, exception = await service.skip_member_routine_occurrence(
+                to_uuid6(StdUUID(uuid)),
+                payload.occurrence_date,
+                expected_version,
+                payload.reason,
+            )
+            return {
+                "routine": MemberMealRoutineSchema.model_validate(routine, from_attributes=True).model_dump(mode="json"),
+                "exception": exception.model_dump(mode="json"),
+            }
+
+        @self._mcp.tool
+        async def restore_member_routine_occurrence(
+            uuid: str,
+            occurrence_date: date,
+            expected_version: int,
+            ctx: fastmcp.Context | None = None,
+        ) -> dict:
+            """Remove a local skip and return the occurrence to automatic calculation."""
+            await require_auth_mcp(ctx)
+            await inject_tenant_uri(ctx)
+            routine = await service.restore_member_routine_occurrence(
+                to_uuid6(StdUUID(uuid)),
+                occurrence_date,
+                expected_version,
+            )
+            return MemberMealRoutineSchema.model_validate(routine, from_attributes=True).model_dump(mode="json")
+
+        @self._mcp.tool
+        async def refresh_member_meal_routine_source(
+            uuid: str,
+            expected_version: int,
+            ctx: fastmcp.Context | None = None,
+        ) -> dict:
+            """Refresh Recipe-owned snapshots and normalized ingredient labels used by one routine."""
+            await require_auth_mcp(ctx)
+            await inject_tenant_uri(ctx)
+            routine = await service.refresh_member_meal_routine_source(
+                to_uuid6(StdUUID(uuid)),
+                expected_version,
+            )
+            return MemberMealRoutineSchema.model_validate(routine, from_attributes=True).model_dump(mode="json")
+
+        @self._mcp.tool
+        async def preview_member_meal_routine(
+            uuid: str,
+            date_from: date,
+            date_to: date,
+            ctx: fastmcp.Context | None = None,
+        ) -> dict:
+            """Preview presence-aware occurrences and shopping quantities before changing a plan."""
+            await inject_tenant_uri(ctx)
+            preview = await service.preview_member_meal_routine(
+                to_uuid6(StdUUID(uuid)),
+                date_from,
+                date_to,
+            )
+            return MemberRoutinePreviewSchema.model_validate(preview).model_dump(mode="json")
 
         @self._mcp.tool
         async def list_school_vacation_periods(ctx: fastmcp.Context | None = None) -> list[dict]:

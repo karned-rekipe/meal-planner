@@ -51,5 +51,9 @@ class HouseholdMemberNotFound(MealPlannerError):
     """Raised when a household member cannot be found."""
 
 
+class MemberMealRoutineNotFound(MealPlannerError):
+    """Raised when a member meal routine cannot be found."""
+
+
 class SchoolVacationCalendarUnavailable(MealPlannerError):
     """Raised when the official school vacation calendar cannot be retrieved."""

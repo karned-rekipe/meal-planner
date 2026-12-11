@@ -6,10 +6,13 @@ import fastmcp
 import pytest
 
 from adapters.input.fastmcp.tools import AdminMCP, MealPlanMCP
+from adapters.output.http.static_recipe_client import StaticRecipeClient
 from adapters.output.memory.repository import (
     InMemoryHouseholdMemberRepository,
     InMemoryHouseholdScheduleRepository,
     InMemorySchoolVacationPeriodRepository,
+    InMemoryMemberMealRoutineRepository,
+    InMemoryTenantPreferencesRepository,
 )
 from application.services.meal_plan_service import MealPlanService
 from domain.models.enums import VacationPeriodSource
@@ -40,8 +43,11 @@ def service(repo, logger):
     return MealPlanService(
         repo,
         logger,
+        recipe_client=StaticRecipeClient(),
+        tenant_preferences_repository=InMemoryTenantPreferencesRepository(),
         household_member_repository=InMemoryHouseholdMemberRepository(),
         household_schedule_repository=InMemoryHouseholdScheduleRepository(),
+        member_meal_routine_repository=InMemoryMemberMealRoutineRepository(),
         school_vacation_period_repository=InMemorySchoolVacationPeriodRepository(),
         school_vacation_calendar_client=FakeSchoolVacationCalendarClient(),
     )
@@ -248,6 +254,115 @@ async def test_household_member_tools(client):
         {"uuid": updated["uuid"], "expected_version": updated["version"]},
     )
     assert _data(result)["deleted"] is True
+
+
+async def test_member_meal_routine_tools_materialize_and_reconcile(client):
+    member = _data(await client.call_tool(
+        "create_household_member",
+        {
+            "payload": {
+                "name": "Alice",
+                "member_type": "resident",
+                "gender": "female",
+                "birth_year": 1990,
+                "color": "#4A90D9",
+            },
+        },
+    ))
+    schedule = _data(await client.call_tool("get_household_schedule", {}))
+    await client.call_tool(
+        "update_household_schedule",
+        {
+            "expected_version": schedule["version"],
+            "payload": {
+                "school_zone": "A",
+                "rules": [
+                    {
+                        "week_parity": "even",
+                        "school_period_type": "regular",
+                        "day_of_week": "monday",
+                        "meal_slot_code": "lunch",
+                        "member_ids": [member["uuid"]],
+                    },
+                ],
+            },
+        },
+    )
+    ingredient_uuid = "01951234-5678-7abc-def0-000000000123"
+    created = _data(await client.call_tool(
+        "create_member_meal_routine",
+        {
+            "payload": {
+                "member_id": member["uuid"],
+                "label": "Fruit",
+                "slot_code": "lunch",
+                "days_of_week": ["monday"],
+                "repetitions": 1,
+                "source_type": "ingredients",
+                "ingredients": [
+                    {
+                        "ingredient_uuid": ingredient_uuid,
+                        "quantity": 1,
+                        "unit": "pièce",
+                    },
+                ],
+            },
+        },
+    ))
+
+    listed = _data(await client.call_tool(
+        "list_member_meal_routines",
+        {"member_id": member["uuid"]},
+    ))
+    calendar = _data(await client.call_tool(
+        "get_meal_calendar",
+        {"date_from": "2026-01-05", "date_to": "2026-01-05"},
+    ))
+    projection = _data(await client.call_tool(
+        "get_calendar_shopping_projection",
+        {"date_from": "2026-01-05", "date_to": "2026-01-05"},
+    ))
+
+    assert [routine["uuid"] for routine in listed] == [created["uuid"]]
+    lunch = next(slot for slot in calendar["slots"] if slot["slot_code"] == "lunch")
+    assert [item["routine_uuid"] for item in lunch["routine_occurrences"]] == [created["uuid"]]
+    assert projection["ingredients"][0]["lines"][0]["source_type"] == "member_routine"
+
+    skipped = _data(await client.call_tool(
+        "skip_member_routine_occurrence",
+        {
+            "uuid": created["uuid"],
+            "expected_version": created["version"],
+            "payload": {"occurrence_date": "2026-01-05", "reason": "Absent"},
+        },
+    ))
+    preview = _data(await client.call_tool(
+        "preview_member_meal_routine",
+        {
+            "uuid": created["uuid"],
+            "date_from": "2026-01-05",
+            "date_to": "2026-01-05",
+        },
+    ))
+    assert preview["occurrences_count"] == 0
+
+    restored = _data(await client.call_tool(
+        "restore_member_routine_occurrence",
+        {
+            "uuid": created["uuid"],
+            "occurrence_date": "2026-01-05",
+            "expected_version": skipped["routine"]["version"],
+        },
+    ))
+    refreshed = _data(await client.call_tool(
+        "refresh_member_meal_routine_source",
+        {"uuid": created["uuid"], "expected_version": restored["version"]},
+    ))
+    deleted = _data(await client.call_tool(
+        "delete_member_meal_routine",
+        {"uuid": created["uuid"], "expected_version": refreshed["version"]},
+    ))
+    assert deleted["deleted"] is True
 
 
 async def test_school_vacation_period_tools(client):

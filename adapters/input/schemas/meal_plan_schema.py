@@ -5,7 +5,14 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from application.services.meal_plan_service import ItemRef, MealItemInput, SlotPatchOperation
 from arclith.adapters.input.schemas.base_schema import BaseSchema
-from domain.models.enums import HeadcountSource, MealItemType, MealPlanStatus, SlotCode
+from domain.models.enums import (
+    HeadcountSource,
+    MealItemType,
+    MealPlanStatus,
+    MemberRoutineSourceType,
+    OccurrenceProvenance,
+    SlotCode,
+)
 from domain.models.meal_item import MealItem
 from domain.models.meal_plan import MealPlan
 from domain.models.meal_slot import MealSlot
@@ -111,6 +118,34 @@ class MealItemSchema(BaseModel):
     legacy_id: int | None = None
 
 
+class MemberRoutineIngredientSchema(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    ingredient_uuid: StdUUID
+    name: str | None = None
+    quantity: float | None = None
+    unit: str | None = None
+
+
+class MemberRoutineOccurrenceSchema(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    uuid: StdUUID
+    routine_uuid: StdUUID
+    member_id: StdUUID
+    label: str
+    occurrence_date: date
+    slot_code: SlotCode
+    repetitions: int
+    source_type: MemberRoutineSourceType
+    recipe_uuid: StdUUID | None = None
+    recipe_servings_per_repetition: int
+    recipe_snapshot: RecipeSnapshotSchema | None = None
+    ingredients: list[MemberRoutineIngredientSchema] = Field(default_factory=list)
+    provenance: OccurrenceProvenance
+    occurrence_key: str
+
+
 class MealSlotPayload(BaseModel):
     date: date
     slot_code: SlotCode = Field(..., min_length=1, max_length=80)
@@ -134,6 +169,7 @@ class MealSlotSchema(BaseModel):
     headcount_source: HeadcountSource | None = None
     member_ids: list[StdUUID] = Field(default_factory=list)
     items: list[MealItemSchema] = Field(default_factory=list)
+    routine_occurrences: list[MemberRoutineOccurrenceSchema] = Field(default_factory=list)
 
 
 class MealPlanCreateSchema(BaseModel):
