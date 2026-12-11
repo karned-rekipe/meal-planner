@@ -77,6 +77,18 @@ async def test_member_meal_routine_router_crud_preview_and_exception(repo, logge
     app.dependency_overrides[inject_tenant_uri] = lambda: None
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        invalid_recipe_response = await client.post(
+            "/v1/member-meal-routines/",
+            json={**payload, "source_type": "recipe", "ingredients": [], "recipe_uuid": None},
+        )
+        assert invalid_recipe_response.status_code == 422
+
+        inverted_period_response = await client.post(
+            "/v1/member-meal-routines/",
+            json={**payload, "valid_from": "2026-02-01", "valid_to": "2026-01-01"},
+        )
+        assert inverted_period_response.status_code == 422
+
         created_response = await client.post("/v1/member-meal-routines/", json=payload)
         assert created_response.status_code == 201
         created = created_response.json()["data"]

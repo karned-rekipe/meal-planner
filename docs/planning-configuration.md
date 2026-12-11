@@ -119,6 +119,8 @@ La source par défaut est le jeu de données `fr-en-calendrier-scolaire` du port
 - `SCHOOL_VACATION_CALENDAR_API_URL`
 - `SCHOOL_VACATION_CALENDAR_DATASET`
 
+La durée d'une lecture du calendrier ou d'un aperçu de routine est limitée à 366 jours par défaut afin d'éviter une matérialisation non bornée. Cette limite peut être ajustée avec `MEAL_PLANNER_MAX_CALENDAR_DAYS` (entier strictement positif).
+
 La synchronisation utilise la zone configurée si le payload n'en fournit pas. Par défaut, elle couvre du 1er janvier de l'année courante au 31 décembre de l'année courante + 2.
 
 Pour la plage demandée et la zone choisie, elle :

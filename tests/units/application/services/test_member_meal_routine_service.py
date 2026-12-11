@@ -11,7 +11,8 @@ from adapters.output.memory.repository import (
     InMemorySchoolVacationPeriodRepository,
     InMemoryTenantPreferencesRepository,
 )
-from application.services.meal_plan_service import MealPlanService
+from application.services.meal_plan_service import MealPlanService, SlotPatchOperation
+from domain.exceptions import InvalidMealPlanOperation
 from domain.models.enums import (
     DayOfWeek,
     MealItemType,
@@ -44,8 +45,12 @@ class RoutineRecipeClient(RecipeClient):
         self.milk_uuid = uuid7()
         self.nutella_uuid = uuid7()
         self.cappuccino_uuid = uuid7()
+        self.fail_recipe_reads = False
+        self.missing_recipe_values = False
 
     async def get_recipe_snapshot(self, recipe_uuid):
+        if self.fail_recipe_reads:
+            raise AssertionError("recipe snapshot must not be refreshed for a metadata-only update")
         return RecipeSnapshot(
             recipe_uuid=recipe_uuid,
             title="Cappuccino",
@@ -54,8 +59,8 @@ class RoutineRecipeClient(RecipeClient):
                 RecipeSnapshotIngredient(
                     ingredient_uuid=self.milk_uuid,
                     name="Lait",
-                    quantity=166.67,
-                    unit="ml",
+                    quantity=None if self.missing_recipe_values else 166.67,
+                    unit=None if self.missing_recipe_values else "ml",
                 ),
             ],
             snapshot_taken_at=datetime.now(timezone.utc),
@@ -383,3 +388,101 @@ async def test_vacation_parity_and_recurring_guest_use_existing_presence_rules(r
 
     assert [item for slot in regular_even.slots for item in slot.routine_occurrences] == []
     assert len([item for slot in vacation_odd.slots for item in slot.routine_occurrences]) == 1
+
+
+async def test_metadata_update_preserves_snapshot_and_slot_change_clears_exceptions(
+    routine_service,
+    recipe_client,
+):
+    adult = await _member(routine_service, "Adulte")
+    await _configure_breakfast(routine_service, [adult])
+    routine = await _cappuccino_routine(routine_service, recipe_client, adult)
+    skipped, _ = await routine_service.skip_member_routine_occurrence(
+        routine.uuid,
+        PERIOD_START,
+        routine.version,
+    )
+    recipe_client.fail_recipe_reads = True
+
+    updated = await routine_service.update_member_meal_routine(
+        skipped.uuid,
+        skipped.model_copy(update={"label": "Cappuccino renommé", "slot_code": "lunch"}),
+        skipped.version,
+    )
+
+    assert updated.label == "Cappuccino renommé"
+    assert updated.recipe_snapshot == routine.recipe_snapshot
+    assert updated.exceptions == []
+
+
+async def test_preview_uses_manual_presence_override_and_rejects_unbounded_range(
+    routine_service,
+    recipe_client,
+):
+    adult = await _member(routine_service, "Adulte")
+    await _configure_breakfast(routine_service, [])
+    routine = await _cappuccino_routine(routine_service, recipe_client, adult)
+    await routine_service.patch_calendar(
+        [
+            SlotPatchOperation(
+                op="set_members",
+                slot_date=PERIOD_START,
+                slot_code="breakfast",
+                member_ids=[adult.uuid],
+            ),
+        ],
+        date_start=PERIOD_START,
+        date_end=PERIOD_START,
+    )
+
+    preview = await routine_service.preview_member_meal_routine(
+        routine.uuid,
+        PERIOD_START,
+        PERIOD_START,
+    )
+    assert preview["occurrences_count"] == 1
+
+    routine_service._max_calendar_days = 7
+    with pytest.raises(InvalidMealPlanOperation, match="cannot exceed 7 days"):
+        await routine_service.preview_member_meal_routine(
+            routine.uuid,
+            PERIOD_START,
+            PERIOD_START.replace(day=12),
+        )
+    with pytest.raises(InvalidMealPlanOperation, match="cannot exceed 7 days"):
+        await routine_service.get_calendar(PERIOD_START, PERIOD_START.replace(day=12))
+
+
+async def test_deleted_member_routine_is_not_materialized(routine_service, recipe_client):
+    adult = await _member(routine_service, "Adulte")
+    await _configure_breakfast(routine_service, [adult])
+    await _cappuccino_routine(routine_service, recipe_client, adult)
+
+    await routine_service.delete_household_member(adult.uuid, adult.version)
+    calendar = await routine_service.get_calendar(PERIOD_START, PERIOD_START)
+
+    assert [item for slot in calendar.slots for item in slot.routine_occurrences] == []
+
+
+async def test_incomplete_recipe_ingredient_is_excluded_with_warning(
+    routine_service,
+    recipe_client,
+):
+    adult = await _member(routine_service, "Adulte")
+    await _configure_breakfast(routine_service, [adult])
+    recipe_client.missing_recipe_values = True
+    routine = await _cappuccino_routine(routine_service, recipe_client, adult)
+
+    projection = await routine_service.build_calendar_shopping_projection(PERIOD_START, PERIOD_START)
+
+    assert projection["ingredients"] == []
+    assert projection["warnings"] == [
+        {
+            "code": "missing_quantity",
+            "status": "to_check",
+            "ingredient_uuid": str(recipe_client.milk_uuid),
+            "routine_uuid": str(routine.uuid),
+            "member_id": str(adult.uuid),
+            "details": "La recette contient un ingrédient incomplet, exclu de la projection.",
+        },
+    ]

@@ -2,7 +2,7 @@ from datetime import date, datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from adapters.input.schemas.meal_plan_schema import (
     MemberRoutineIngredientSchema,
@@ -61,6 +61,22 @@ class MemberMealRoutinePayload(BaseModel):
         if not stripped:
             raise ValueError("value cannot be empty")
         return stripped
+
+    @model_validator(mode="after")
+    def validate_period_and_source(self) -> "MemberMealRoutinePayload":
+        if self.valid_from is not None and self.valid_to is not None and self.valid_to < self.valid_from:
+            raise ValueError("valid_to must be greater than or equal to valid_from")
+        if self.source_type == MemberRoutineSourceType.RECIPE:
+            if self.recipe_uuid is None:
+                raise ValueError("recipe routine requires recipe_uuid")
+            if self.ingredients:
+                raise ValueError("recipe routine cannot define direct ingredients")
+        else:
+            if self.recipe_uuid is not None:
+                raise ValueError("ingredient routine cannot define a recipe")
+            if not self.ingredients:
+                raise ValueError("ingredient routine requires at least one ingredient")
+        return self
 
     def to_domain(self) -> MemberMealRoutine:
         return MemberMealRoutine(

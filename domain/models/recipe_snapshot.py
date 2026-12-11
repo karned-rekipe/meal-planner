@@ -8,8 +8,8 @@ from pydantic import BaseModel, Field, field_validator
 class RecipeSnapshotIngredient(BaseModel):
     ingredient_uuid: UUID
     name: str
-    quantity: float = Field(..., ge=0)
-    unit: str
+    quantity: float | None = Field(default=None, ge=0)
+    unit: str | None = None
     season_months: list[int] = Field(default_factory=list)
     green_score: int | None = Field(None, ge=0, le=100)
     rayon: str | None = None

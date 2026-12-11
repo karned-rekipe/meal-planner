@@ -148,6 +148,24 @@ def _build_duckdb_household_schedule(cfg: AppConfig, log: Logger) -> Repository[
     return DuckDBHouseholdScheduleRepository(duckdb.path)
 
 
+def _build_duckdb_preferences(cfg: AppConfig, log: Logger) -> Repository[TenantPreferences]:
+    from adapters.output.duckdb.repository import DuckDBTenantPreferencesRepository
+
+    duckdb = cfg.adapters.duckdb
+    if duckdb is None:
+        raise RuntimeError("DuckDB settings are required when repository=duckdb")
+    return DuckDBTenantPreferencesRepository(duckdb.path)
+
+
+def _build_duckdb_household_member(cfg: AppConfig, log: Logger) -> Repository[HouseholdMember]:
+    from adapters.output.duckdb.repository import DuckDBHouseholdMemberRepository
+
+    duckdb = cfg.adapters.duckdb
+    if duckdb is None:
+        raise RuntimeError("DuckDB settings are required when repository=duckdb")
+    return DuckDBHouseholdMemberRepository(duckdb.path)
+
+
 def _build_duckdb_member_meal_routine(cfg: AppConfig, log: Logger) -> Repository[MemberMealRoutine]:
     from adapters.output.duckdb.repository import DuckDBMemberMealRoutineRepository
 
@@ -179,6 +197,7 @@ _preferences_registry = cast(
     AdapterRegistry[TenantPreferences]()
     .register("memory", _build_memory_preferences)  # type: ignore[arg-type]
     .register("mongodb", _build_mongodb_preferences)  # type: ignore[arg-type]
+    .register("duckdb", _build_duckdb_preferences)  # type: ignore[arg-type]
 )
 
 _household_schedule_registry = cast(
@@ -194,6 +213,7 @@ _household_member_registry = cast(
     AdapterRegistry[HouseholdMember]()
     .register("memory", _build_memory_household_member)  # type: ignore[arg-type]
     .register("mongodb", _build_mongodb_household_member)  # type: ignore[arg-type]
+    .register("duckdb", _build_duckdb_household_member)  # type: ignore[arg-type]
 )
 
 _member_meal_routine_registry = cast(
@@ -243,8 +263,14 @@ def _build_school_vacation_calendar_client() -> SchoolVacationCalendarClient:
 def build_meal_plan_service(arclith: Arclith) -> tuple[MealPlanService, Logger]:
     arclith.logger.info("🗄️ Repository adapter selected", adapter=arclith.config.adapters.repository)
     repo: MealPlanRepository = cast(MealPlanRepository, _registry.build(arclith.config, arclith.logger))
-    preferences_repo: TenantPreferencesRepository | None = None
-    household_member_repo: HouseholdMemberRepository | None = None
+    preferences_repo = cast(
+        TenantPreferencesRepository,
+        _preferences_registry.build(arclith.config, arclith.logger),
+    )
+    household_member_repo = cast(
+        HouseholdMemberRepository,
+        _household_member_registry.build(arclith.config, arclith.logger),
+    )
     member_meal_routine_repo: MemberMealRoutineRepository | None = cast(
         MemberMealRoutineRepository,
         _member_meal_routine_registry.build(arclith.config, arclith.logger),
@@ -257,15 +283,6 @@ def build_meal_plan_service(arclith: Arclith) -> tuple[MealPlanService, Logger]:
         SchoolVacationPeriodRepository,
         _school_vacation_period_registry.build(arclith.config, arclith.logger),
     )
-    if arclith.config.adapters.repository in {"memory", "mongodb"}:
-        preferences_repo = cast(
-            TenantPreferencesRepository,
-            _preferences_registry.build(arclith.config, arclith.logger),
-        )
-        household_member_repo = cast(
-            HouseholdMemberRepository,
-            _household_member_registry.build(arclith.config, arclith.logger),
-        )
     return (
         MealPlanService(
             repo,
@@ -278,6 +295,7 @@ def build_meal_plan_service(arclith: Arclith) -> tuple[MealPlanService, Logger]:
             member_meal_routine_repository=member_meal_routine_repo,
             school_vacation_period_repository=school_vacation_period_repo,
             school_vacation_calendar_client=_build_school_vacation_calendar_client(),
+            max_calendar_days=int(os.getenv("MEAL_PLANNER_MAX_CALENDAR_DAYS", "366")),
         ),
         arclith.logger,
     )

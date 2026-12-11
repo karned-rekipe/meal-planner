@@ -121,11 +121,13 @@ class RecipeHttpClient(RecipeClient):
         season_months = item.get("season_months") or []
         rayon = item.get("rayon")
         group = item.get("group")
+        raw_quantity = item.get("quantity")
+        raw_unit = item.get("unit")
         return RecipeSnapshotIngredient(
             ingredient_uuid=UUID(str(item["ingredient_uuid"])),
             name=str(item.get("name") or ""),
-            quantity=float(item.get("quantity") or 0),
-            unit=str(item.get("unit") or ""),
+            quantity=float(raw_quantity) if raw_quantity is not None else None,
+            unit=str(raw_unit).strip() or None if raw_unit is not None else None,
             season_months=season_months,
             green_score=item.get("green_score"),
             rayon=rayon.get("name") if isinstance(rayon, dict) else item.get("rayon"),

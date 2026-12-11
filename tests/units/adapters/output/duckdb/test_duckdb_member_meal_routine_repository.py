@@ -31,14 +31,14 @@ async def test_duckdb_member_meal_routine_repository_round_trip(tmp_path):
         ],
     )
 
-    await repository.save(routine)
+    await repository.create(routine)
 
     assert await repository.find(routine.uuid) == routine
     assert [item.uuid for item in await repository.list_all(member_id)] == [routine.uuid]
 
     updated = routine.model_copy(update={"label": "Fruit frais", "version": 2})
-    await repository.save(updated)
+    await repository.save(updated, routine.version)
     assert (await repository.find(routine.uuid)).label == "Fruit frais"
 
-    await repository.delete(routine.uuid)
+    await repository.delete_with_expected(routine.uuid, updated.version)
     assert await repository.find(routine.uuid) is None

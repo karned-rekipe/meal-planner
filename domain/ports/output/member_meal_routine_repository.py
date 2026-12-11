@@ -15,9 +15,9 @@ class MemberMealRoutineRepository(Repository[MemberMealRoutine]):
         pass
 
     @abstractmethod
-    async def save(self, routine: MemberMealRoutine) -> MemberMealRoutine:
+    async def save(self, routine: MemberMealRoutine, expected_version: int) -> MemberMealRoutine:
         pass
 
     @abstractmethod
-    async def delete(self, uuid: UUID) -> None:
+    async def delete_with_expected(self, uuid: UUID, expected_version: int) -> None:
         pass

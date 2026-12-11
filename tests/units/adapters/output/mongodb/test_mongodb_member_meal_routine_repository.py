@@ -33,9 +33,11 @@ class FakeCollection:
 
     async def replace_one(self, query, document, upsert=False):
         self.calls.append(("replace_one", query, document, upsert))
+        return type("Result", (), {"matched_count": 1})()
 
     async def update_one(self, query, update):
         self.calls.append(("update_one", query, update))
+        return type("Result", (), {"matched_count": 1})()
 
 
 def _routine():
@@ -66,11 +68,17 @@ async def test_mongodb_member_meal_routine_repository_round_trip_and_queries(mon
     assert repository._from_doc(document) == routine
     assert [item.uuid for item in await repository.list_all(routine.member_id)] == [routine.uuid]
     assert await repository.find(routine.uuid) == routine
-    await repository.save(routine)
-    await repository.delete(routine.uuid)
+    updated = routine.model_copy(update={"version": routine.version + 1})
+    await repository.save(updated, routine.version)
+    await repository.delete_with_expected(routine.uuid, routine.version)
 
     assert ("find", {"deleted_at": None, "member_id": str(routine.member_id)}) in collection.calls
-    assert any(call[0] == "replace_one" and call[-1] is True for call in collection.calls)
+    assert any(
+        call[0] == "replace_one"
+        and call[1]["version"] == routine.version
+        and call[-1] is False
+        for call in collection.calls
+    )
     assert any(call[0] == "update_one" for call in collection.calls)
 
 

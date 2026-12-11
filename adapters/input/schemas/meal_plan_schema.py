@@ -34,8 +34,8 @@ class RecipeSnapshotIngredientSchema(BaseModel):
 
     ingredient_uuid: StdUUID
     name: str
-    quantity: float
-    unit: str
+    quantity: float | None = None
+    unit: str | None = None
     season_months: list[int] = Field(default_factory=list)
     green_score: int | None = None
     rayon: str | None = None

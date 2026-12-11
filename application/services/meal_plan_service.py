@@ -63,6 +63,7 @@ from domain.ports.output.tenant_preferences_repository import TenantPreferencesR
 PERPETUAL_CALENDAR_KIND = "perpetual_calendar"
 PERPETUAL_CALENDAR_NAME = "Planning perpétuel"
 DEFAULT_CALENDAR_DAYS = 15
+DEFAULT_MAX_CALENDAR_DAYS = 366
 SLOT_CREATING_OPERATIONS = {"set_headcount", "set_members", "add_item"}
 LEGACY_LUNCH_SLOT_CODES = {"1", "lunch", "midi", "dej", "dejeuner", "déjeuner"}
 LEGACY_DINNER_SLOT_CODES = {"3", "dinner", "soir", "diner", "dîner"}
@@ -195,6 +196,7 @@ class MealPlanService(BaseService[MealPlan]):
         member_meal_routine_repository: MemberMealRoutineRepository | None = None,
         school_vacation_period_repository: SchoolVacationPeriodRepository | None = None,
         school_vacation_calendar_client: SchoolVacationCalendarClient | None = None,
+        max_calendar_days: int = DEFAULT_MAX_CALENDAR_DAYS,
     ) -> None:
         super().__init__(repository, logger, retention_days)
         self._meal_plan_repo = repository
@@ -205,6 +207,9 @@ class MealPlanService(BaseService[MealPlan]):
         self._member_meal_routine_repo = member_meal_routine_repository
         self._school_vacation_period_repo = school_vacation_period_repository
         self._school_vacation_calendar_client = school_vacation_calendar_client
+        if max_calendar_days < 1:
+            raise ValueError("max_calendar_days must be greater than zero")
+        self._max_calendar_days = max_calendar_days
         self._idempotency_cache: dict[str, MealPlan] = {}
 
     async def create(self, entity: MealPlan, idempotency_key: str | None = None) -> MealPlan:
@@ -592,7 +597,7 @@ class MealPlanService(BaseService[MealPlan]):
         normalized = await self._normalize_member_meal_routine(routine)
         if self._member_meal_routine_repo is None:
             return normalized
-        return await self._member_meal_routine_repo.save(normalized)
+        return await self._member_meal_routine_repo.create(normalized)
 
     async def update_member_meal_routine(
         self,
@@ -602,26 +607,30 @@ class MealPlanService(BaseService[MealPlan]):
     ) -> MemberMealRoutine:
         existing = await self._get_existing_member_meal_routine(uuid)
         self._assert_version(existing, expected_version)
+        slot_changed = routine.slot_code != existing.slot_code
+        source_changed = self._member_routine_source_changed(existing, routine)
         candidate = routine.model_copy(
             update={
                 "uuid": existing.uuid,
                 "created_at": existing.created_at,
                 "created_by": existing.created_by,
-                "exceptions": existing.exceptions,
+                "exceptions": [] if slot_changed else existing.exceptions,
                 "version": existing.version + 1,
                 "updated_at": datetime.now(timezone.utc),
             },
         )
-        normalized = await self._normalize_member_meal_routine(candidate)
+        if not source_changed:
+            candidate = self._with_preserved_member_routine_source(existing, candidate)
+        normalized = await self._normalize_member_meal_routine(candidate, refresh_source=source_changed)
         if self._member_meal_routine_repo is None:
             return normalized
-        return await self._member_meal_routine_repo.save(normalized)
+        return await self._member_meal_routine_repo.save(normalized, expected_version)
 
     async def delete_member_meal_routine(self, uuid: UUID, expected_version: int) -> None:
         existing = await self._get_existing_member_meal_routine(uuid)
         self._assert_version(existing, expected_version)
         if self._member_meal_routine_repo is not None:
-            await self._member_meal_routine_repo.delete(uuid)
+            await self._member_meal_routine_repo.delete_with_expected(uuid, expected_version)
 
     async def skip_member_routine_occurrence(
         self,
@@ -651,7 +660,7 @@ class MealPlanService(BaseService[MealPlan]):
             },
         )
         if self._member_meal_routine_repo is not None:
-            updated = await self._member_meal_routine_repo.save(updated)
+            updated = await self._member_meal_routine_repo.save(updated, expected_version)
         return updated, exception
 
     async def restore_member_routine_occurrence(
@@ -678,7 +687,7 @@ class MealPlanService(BaseService[MealPlan]):
         )
         if self._member_meal_routine_repo is None:
             return updated
-        return await self._member_meal_routine_repo.save(updated)
+        return await self._member_meal_routine_repo.save(updated, expected_version)
 
     async def refresh_member_meal_routine_source(
         self,
@@ -694,10 +703,11 @@ class MealPlanService(BaseService[MealPlan]):
                     "updated_at": datetime.now(timezone.utc),
                 },
             ),
+            refresh_source=True,
         )
         if self._member_meal_routine_repo is None:
             return refreshed
-        return await self._member_meal_routine_repo.save(refreshed)
+        return await self._member_meal_routine_repo.save(refreshed, expected_version)
 
     async def preview_member_meal_routine(
         self,
@@ -705,17 +715,18 @@ class MealPlanService(BaseService[MealPlan]):
         date_start: date,
         date_end: date,
     ) -> dict:
-        if date_end < date_start:
-            raise InvalidMealPlanOperation("date_end must be greater than or equal to date_start")
+        self._assert_calendar_range(date_start, date_end, end_field="date_end", start_field="date_start")
         routine = await self._get_existing_member_meal_routine(uuid)
-        slot_codes = await self._meal_slot_codes()
-        plan = MealPlan(
-            name=f"Aperçu — {routine.label}",
-            date_start=date_start,
-            date_end=date_end,
-            slots=MealPlan.empty_slots_for_period(date_start, date_end, slot_codes),
+        calendar = await self.get_calendar(date_start, date_end)
+        plan = calendar.model_copy(
+            update={
+                "name": f"Aperçu — {routine.label}"[:120],
+                "slots": [
+                    slot.model_copy(update={"items": [], "routine_occurrences": []})
+                    for slot in calendar.slots
+                ],
+            },
         )
-        plan = await self._apply_household_schedule(plan)
         plan = await self._apply_member_routines(plan, routines=[routine])
         occurrences = [
             occurrence
@@ -949,6 +960,7 @@ class MealPlanService(BaseService[MealPlan]):
                     item,
                     slot=slot,
                     grouped=grouped,
+                    warnings=warnings,
                     units_by_ingredient=units_by_ingredient,
                 )
 
@@ -991,6 +1003,7 @@ class MealPlanService(BaseService[MealPlan]):
         *,
         slot: MealSlot,
         grouped: dict[tuple[str, str], dict],
+        warnings: list[dict],
         units_by_ingredient: dict[str, set[str]],
     ) -> None:
         if item.item_type == MealItemType.RECIPE and item.recipe_snapshot is not None:
@@ -1001,6 +1014,18 @@ class MealPlanService(BaseService[MealPlan]):
             )
             scale_factor = headcount / item.recipe_snapshot.servings_default
             for ingredient in item.recipe_snapshot.ingredients:
+                if ingredient.quantity is None or ingredient.unit is None:
+                    missing = "quantity" if ingredient.quantity is None else "unit"
+                    MealPlanService._append_projection_warning_once(
+                        warnings,
+                        {
+                            "code": f"missing_{missing}",
+                            "status": "to_check",
+                            "ingredient_uuid": str(ingredient.ingredient_uuid),
+                            "details": "La recette contient un ingrédient incomplet, exclu de la projection.",
+                        },
+                    )
+                    continue
                 unit, conversion_factor = _normalise_shopping_unit(ingredient.unit)
                 key = (str(ingredient.ingredient_uuid), unit)
                 units_by_ingredient.setdefault(key[0], set()).add(unit)
@@ -1095,6 +1120,20 @@ class MealPlanService(BaseService[MealPlan]):
                 / snapshot.servings_default
             )
             for ingredient in snapshot.ingredients:
+                if ingredient.quantity is None or ingredient.unit is None:
+                    missing = "quantity" if ingredient.quantity is None else "unit"
+                    MealPlanService._append_projection_warning_once(
+                        warnings,
+                        {
+                            "code": f"missing_{missing}",
+                            "status": "to_check",
+                            "ingredient_uuid": str(ingredient.ingredient_uuid),
+                            "routine_uuid": str(occurrence.routine_uuid),
+                            "member_id": str(occurrence.member_id),
+                            "details": "La recette contient un ingrédient incomplet, exclu de la projection.",
+                        },
+                    )
+                    continue
                 unit, conversion_factor = _normalise_shopping_unit(ingredient.unit)
                 key = (str(ingredient.ingredient_uuid), unit)
                 units_by_ingredient.setdefault(key[0], set()).add(unit)
@@ -1249,13 +1288,28 @@ class MealPlanService(BaseService[MealPlan]):
                 return plan
         return None
 
-    @staticmethod
-    def _resolve_calendar_range(date_start: date | None, date_end: date | None) -> tuple[date, date]:
+    def _resolve_calendar_range(self, date_start: date | None, date_end: date | None) -> tuple[date, date]:
         start = date_start or date.today()
         end = date_end or (start + timedelta(days=DEFAULT_CALENDAR_DAYS - 1))
-        if end < start:
-            raise InvalidMealPlanOperation("date_to must be greater than or equal to date_from")
+        self._assert_calendar_range(start, end)
         return start, end
+
+    def _assert_calendar_range(
+        self,
+        start: date,
+        end: date,
+        *,
+        start_field: str = "date_from",
+        end_field: str = "date_to",
+    ) -> None:
+        if end < start:
+            raise InvalidMealPlanOperation(
+                f"{end_field} must be greater than or equal to {start_field}",
+            )
+        if (end - start).days + 1 > self._max_calendar_days:
+            raise InvalidMealPlanOperation(
+                f"calendar range cannot exceed {self._max_calendar_days} days",
+            )
 
     async def _project_plan_to_range(
         self,
@@ -1389,7 +1443,16 @@ class MealPlanService(BaseService[MealPlan]):
     ) -> MealPlan:
         if routines is None:
             routines = await self.list_member_meal_routines()
-        active_routines = [routine for routine in routines if routine.active and not routine.is_deleted]
+        active_member_ids = await self._active_household_member_ids()
+        declared_slot_codes = set(await self._meal_slot_codes())
+        active_routines = [
+            routine
+            for routine in routines
+            if routine.active
+            and not routine.is_deleted
+            and routine.slot_code in declared_slot_codes
+            and (active_member_ids is None or routine.member_id in active_member_ids)
+        ]
         if not active_routines:
             return plan.model_copy(
                 update={
@@ -1865,7 +1928,12 @@ class MealPlanService(BaseService[MealPlan]):
             raise MemberMealRoutineNotFound(f"MemberMealRoutine {uuid} not found")
         return existing
 
-    async def _normalize_member_meal_routine(self, routine: MemberMealRoutine) -> MemberMealRoutine:
+    async def _normalize_member_meal_routine(
+        self,
+        routine: MemberMealRoutine,
+        *,
+        refresh_source: bool = True,
+    ) -> MemberMealRoutine:
         await self._get_existing_household_member(routine.member_id)
         if routine.slot_code not in await self._meal_slot_codes():
             raise InvalidMealPlanOperation("member routine references an undeclared meal slot")
@@ -1873,27 +1941,63 @@ class MealPlanService(BaseService[MealPlan]):
         if routine.source_type == MemberRoutineSourceType.RECIPE:
             if routine.recipe_uuid is None:
                 raise InvalidMealPlanOperation("recipe routine requires recipe_uuid")
-            snapshot = await self._get_recipe_snapshot(routine.recipe_uuid)
-            return routine.model_copy(update={"recipe_snapshot": snapshot, "ingredients": []})
+            snapshot = routine.recipe_snapshot
+            if refresh_source or snapshot is None:
+                snapshot = await self._get_recipe_snapshot(routine.recipe_uuid)
+            normalized = routine.model_copy(update={"recipe_snapshot": snapshot, "ingredients": []})
+            return MemberMealRoutine.model_validate(normalized.model_dump())
 
         ingredients: list[MemberRoutineIngredient] = []
         for ingredient in routine.ingredients:
-            ingredient_snapshot = await self._get_ingredient_snapshot(ingredient.ingredient_uuid)
-            ingredients.append(
-                ingredient.model_copy(
+            if refresh_source or ingredient.name is None:
+                ingredient_snapshot = await self._get_ingredient_snapshot(ingredient.ingredient_uuid)
+                ingredient = ingredient.model_copy(
                     update={
                         "name": ingredient_snapshot.name,
                         "unit": ingredient.unit or ingredient_snapshot.unit,
                     },
-                ),
-            )
-        return routine.model_copy(
+                )
+            ingredients.append(ingredient)
+        normalized = routine.model_copy(
             update={
                 "recipe_uuid": None,
                 "recipe_snapshot": None,
                 "ingredients": ingredients,
             },
         )
+        return MemberMealRoutine.model_validate(normalized.model_dump())
+
+    @staticmethod
+    def _member_routine_source_changed(
+        existing: MemberMealRoutine,
+        candidate: MemberMealRoutine,
+    ) -> bool:
+        if existing.source_type != candidate.source_type:
+            return True
+        if candidate.source_type == MemberRoutineSourceType.RECIPE:
+            return existing.recipe_uuid != candidate.recipe_uuid
+        return [item.ingredient_uuid for item in existing.ingredients] != [
+            item.ingredient_uuid for item in candidate.ingredients
+        ]
+
+    @staticmethod
+    def _with_preserved_member_routine_source(
+        existing: MemberMealRoutine,
+        candidate: MemberMealRoutine,
+    ) -> MemberMealRoutine:
+        if candidate.source_type == MemberRoutineSourceType.RECIPE:
+            return candidate.model_copy(update={"recipe_snapshot": existing.recipe_snapshot})
+        existing_by_uuid = {item.ingredient_uuid: item for item in existing.ingredients}
+        ingredients = [
+            item.model_copy(
+                update={
+                    "name": existing_by_uuid[item.ingredient_uuid].name,
+                    "unit": item.unit or existing_by_uuid[item.ingredient_uuid].unit,
+                },
+            )
+            for item in candidate.ingredients
+        ]
+        return candidate.model_copy(update={"ingredients": ingredients})
 
     async def _active_household_member_ids(self) -> set[UUID] | None:
         if self._household_member_repo is None:

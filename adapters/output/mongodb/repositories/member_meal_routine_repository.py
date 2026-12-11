@@ -5,6 +5,7 @@ from uuid import UUID
 from arclith.adapters.output.mongodb.config import MongoDBConfig
 from arclith.adapters.output.mongodb.repository import MongoDBRepository
 from arclith.domain.ports.logger import Logger
+from domain.exceptions import VersionConflict
 from domain.models.member_meal_routine import MemberMealRoutine
 from domain.ports.output.member_meal_routine_repository import MemberMealRoutineRepository
 
@@ -41,14 +42,41 @@ class MongoDBMemberMealRoutineRepository(
             doc = await col.find_one({"_id": str(uuid), "deleted_at": None})
         return self._from_doc(doc) if doc else None
 
-    async def save(self, routine: MemberMealRoutine) -> MemberMealRoutine:
+    async def save(self, routine: MemberMealRoutine, expected_version: int) -> MemberMealRoutine:
         async with self._collection() as col:
-            await col.replace_one({"_id": str(routine.uuid)}, self._to_doc(routine), upsert=True)
+            result = await col.replace_one(
+                {
+                    "_id": str(routine.uuid),
+                    "version": expected_version,
+                    "deleted_at": None,
+                },
+                self._to_doc(routine),
+                upsert=False,
+            )
+        if result.matched_count != 1:
+            raise VersionConflict(
+                f"MemberMealRoutine {routine.uuid} version mismatch: expected {expected_version}",
+            )
         return routine
 
-    async def delete(self, uuid: UUID) -> None:
+    async def delete_with_expected(self, uuid: UUID, expected_version: int) -> None:
+        now = datetime.now(timezone.utc).isoformat()
         async with self._collection() as col:
-            await col.update_one(
-                {"_id": str(uuid), "deleted_at": None},
-                {"$set": {"deleted_at": datetime.now(timezone.utc).isoformat()}},
+            result = await col.update_one(
+                {
+                    "_id": str(uuid),
+                    "version": expected_version,
+                    "deleted_at": None,
+                },
+                {
+                    "$set": {
+                        "deleted_at": now,
+                        "updated_at": now,
+                        "version": expected_version + 1,
+                    },
+                },
+            )
+        if result.matched_count != 1:
+            raise VersionConflict(
+                f"MemberMealRoutine {uuid} version mismatch: expected {expected_version}",
             )

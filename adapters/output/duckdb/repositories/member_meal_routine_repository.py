@@ -1,10 +1,12 @@
 import json
+from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID as StdUUID
 
 from uuid6 import UUID
 
 from arclith.adapters.output.duckdb.repository import DuckDBRepository
+from domain.exceptions import VersionConflict
 from domain.models.member_meal_routine import MemberMealRoutine
 from domain.ports.output.member_meal_routine_repository import MemberMealRoutineRepository
 
@@ -50,11 +52,25 @@ class DuckDBMemberMealRoutineRepository(
             return None
         return routine
 
-    async def save(self, routine: MemberMealRoutine) -> MemberMealRoutine:
+    async def save(self, routine: MemberMealRoutine, expected_version: int) -> MemberMealRoutine:
         existing = await self.read(routine.uuid)
-        if existing is None:
-            return await self.create(routine)
+        if existing is None or existing.is_deleted or existing.version != expected_version:
+            raise VersionConflict(
+                f"MemberMealRoutine {routine.uuid} version mismatch: expected {expected_version}",
+            )
         return await self.update(routine)
 
-    async def delete(self, uuid: StdUUID) -> None:
-        await super().delete(UUID(str(uuid)))
+    async def delete_with_expected(self, uuid: StdUUID, expected_version: int) -> None:
+        existing = await self.read(UUID(str(uuid)))
+        if existing is None or existing.is_deleted or existing.version != expected_version:
+            raise VersionConflict(
+                f"MemberMealRoutine {uuid} version mismatch: expected {expected_version}",
+            )
+        deleted = existing.model_copy(
+            update={
+                "deleted_at": datetime.now(timezone.utc),
+                "updated_at": datetime.now(timezone.utc),
+                "version": existing.version + 1,
+            },
+        )
+        await self.update(deleted)
