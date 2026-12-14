@@ -108,7 +108,15 @@ Les écritures existantes exigent `If-Match`. La lecture du calendrier expose le
 - `refresh_member_meal_routine_source`
 - `preview_member_meal_routine`
 - `get_meal_calendar`
+- `patch_calendar`
 - `get_calendar_shopping_projection`
+
+`patch_calendar` applique une liste d'operations `add_item`, `remove_item` ou
+`update_item` sur les dates demandees. Contrairement a la modification bornee
+d'un `MealPlan`, il etend le calendrier perpetuel lorsqu'une date future n'est
+pas encore materialisee. Chaque operation porte son propre `expected_version`
+quand elle modifie un item existant ; l'ensemble des operations est applique
+atomiquement.
 
 La projection courses agrège les unités compatibles tout en conservant une ligne de provenance `member_routine` par occurrence. Une routine et un item manuel représentant le même besoin restent donc deux intentions traçables. Les unités incompatibles restent séparées et produisent un avertissement.
 

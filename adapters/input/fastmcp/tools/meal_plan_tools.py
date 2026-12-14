@@ -147,6 +147,25 @@ class MealPlanMCP:
             return MealPlanSchema.model_validate(result).model_dump(mode="json")
 
         @self._mcp.tool
+        async def patch_calendar(
+            payload: MealPlanPatchSchema,
+            expected_version: int | None = None,
+            date_from: date | None = None,
+            date_to: date | None = None,
+            ctx: fastmcp.Context | None = None,
+        ) -> dict:
+            """Patch perpetual calendar slots and items atomically for the requested dates."""
+            await require_auth_mcp(ctx)
+            await inject_tenant_uri(ctx)
+            result = await service.patch_calendar(
+                [operation.to_service_operation() for operation in payload.operations],
+                expected_version=expected_version,
+                date_start=date_from,
+                date_end=date_to,
+            )
+            return MealPlanSchema.model_validate(result).model_dump(mode="json")
+
+        @self._mcp.tool
         async def transition_meal_plan_status(
             uuid: str,
             expected_version: int,
