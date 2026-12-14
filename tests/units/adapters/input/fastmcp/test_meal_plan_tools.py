@@ -1,5 +1,5 @@
 import json
-from datetime import date
+from datetime import date, timedelta
 from unittest.mock import AsyncMock, patch
 
 import fastmcp
@@ -139,6 +139,37 @@ async def test_patch_headcount(client, created):
     )
     slot = next(item for item in _data(result)["slots"] if item["date"] == DEFAULT_DATE_START.isoformat() and item["slot_code"] == "lunch")
     assert slot["headcount"] == 2
+
+
+async def test_patch_calendar_extends_perpetual_plan_without_bounded_plan_uuid(client):
+    target_date = DEFAULT_DATE_START + timedelta(days=14)
+    result = await client.call_tool(
+        "patch_calendar",
+        {
+            "payload": {
+                "operations": [
+                    {
+                        "op": "set_headcount",
+                        "slot_date": target_date.isoformat(),
+                        "slot_code": "lunch",
+                        "headcount": 2,
+                    }
+                ]
+            },
+            "date_from": target_date.isoformat(),
+            "date_to": target_date.isoformat(),
+        },
+    )
+
+    data = _data(result)
+    slot = next(
+        item
+        for item in data["slots"]
+        if item["date"] == target_date.isoformat() and item["slot_code"] == "lunch"
+    )
+    assert slot["headcount"] == 2
+    assert data["date_start"] == target_date.isoformat()
+    assert data["date_end"] == target_date.isoformat()
 
 
 async def test_delete_hides_meal_plan(client, created):
