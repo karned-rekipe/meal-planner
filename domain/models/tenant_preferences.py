@@ -1,4 +1,6 @@
+from datetime import time
 from uuid import UUID
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -9,6 +11,22 @@ class MealSlotDefinition(BaseModel):
     code: str = Field(..., min_length=1, max_length=80)
     label: str = Field(..., min_length=1, max_length=80)
     position: int = Field(..., ge=0)
+    local_time: time = time(12, 0)
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_missing_local_time(cls, value: object) -> object:
+        if not isinstance(value, dict) or value.get("local_time") is not None:
+            return value
+        migrated = dict(value)
+        code = str(migrated.get("code") or "").strip().casefold()
+        migrated["local_time"] = {
+            "breakfast": "08:00",
+            "lunch": "12:00",
+            "snack": "16:00",
+            "dinner": "20:00",
+        }.get(code, "12:00")
+        return migrated
 
     @field_validator("code", "label", mode="before")
     @classmethod
@@ -23,8 +41,8 @@ class MealSlotDefinition(BaseModel):
 
 def default_meal_slots() -> list[MealSlotDefinition]:
     return [
-        MealSlotDefinition(code="lunch", label="Déjeuner", position=0),
-        MealSlotDefinition(code="dinner", label="Dîner", position=1),
+        MealSlotDefinition(code="lunch", label="Déjeuner", position=0, local_time=time(12, 0)),
+        MealSlotDefinition(code="dinner", label="Dîner", position=1, local_time=time(20, 0)),
     ]
 
 
@@ -41,6 +59,17 @@ class TenantPreferences(Entity):
     exclusions: TenantPreferenceExclusions = Field(default_factory=TenantPreferenceExclusions)
     favorites: TenantPreferenceFavorites = Field(default_factory=TenantPreferenceFavorites)
     meal_slots: list[MealSlotDefinition] = Field(default_factory=default_meal_slots)
+    timezone: str = "Europe/Paris"
+
+    @field_validator("timezone")
+    @classmethod
+    def timezone_must_be_iana(cls, value: str) -> str:
+        normalized = value.strip()
+        try:
+            ZoneInfo(normalized)
+        except ZoneInfoNotFoundError as exc:
+            raise ValueError("timezone must be a valid IANA timezone") from exc
+        return normalized
 
     @model_validator(mode="after")
     def meal_slots_must_be_unique(self) -> "TenantPreferences":

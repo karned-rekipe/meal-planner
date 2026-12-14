@@ -10,6 +10,7 @@ from adapters.output.mongodb.repositories.meal_plan_repository import MongoDBMea
 from domain.models.enums import MealItemType, MealPlanStatus
 from domain.models.meal_item import MealItem
 from domain.models.meal_slot import MealSlot
+from domain.models.preparation_task import PreparationPlanningWarning, PreparationTask
 from domain.models.recipe_preparation import RecipePreparationProgress, RecipePreparationTimer
 from domain.models.recipe_snapshot import RecipeSnapshot
 from tests.units.factories import meal_plan
@@ -166,6 +167,46 @@ def test_mongodb_repository_round_trips_recipe_preparation_progress(logger):
         restored.slots[0].items[0].preparation_progress.timers[0].ringing_since
         == ringing_since
     )
+
+
+def test_mongodb_repository_round_trips_generated_preparation_tasks(logger):
+    repository = _repository(logger)
+    plan, recipe_uuid = _recipe_plan()
+    item = plan.slots[0].items[0]
+    scheduled_at = datetime(2026, 1, 4, 18, 0, tzinfo=timezone.utc)
+    task = PreparationTask(
+        meal_plan_uuid=plan.uuid,
+        label="Mettre à mariner",
+        scheduled_at=scheduled_at,
+        calculated_scheduled_at=scheduled_at,
+        target_meal_at=datetime(2026, 1, 5, 11, 0, tzinfo=timezone.utc),
+        source_meal_item_uuid=item.uuid,
+        recipe_uuid=recipe_uuid,
+        recipe_title="Soupe",
+        recipe_version=2,
+        recipe_snapshot_taken_at=item.recipe_snapshot.snapshot_taken_at,
+        target_slot_code="lunch",
+        source_step_rank=1,
+        source_constraint_key="marinade",
+        source_constraint_kind="marinating",
+    )
+    warning = PreparationPlanningWarning(
+        code="insufficient_lead_time",
+        message="Délai insuffisant.",
+        meal_plan_uuid=plan.uuid,
+        source_meal_item_uuid=item.uuid,
+        source_constraint_key="marinade",
+        target_meal_at=task.target_meal_at,
+    )
+    plan = plan.model_copy(update={
+        "preparation_tasks": [task],
+        "preparation_warnings": [warning],
+    })
+
+    restored = repository._from_doc(repository._to_doc(plan))
+
+    assert restored.preparation_tasks == [task]
+    assert restored.preparation_warnings == [warning]
 
 
 async def test_mongodb_repository_read_unknown_and_duplicate_paths(monkeypatch, logger):

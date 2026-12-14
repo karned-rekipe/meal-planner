@@ -1,7 +1,7 @@
-from datetime import date, datetime
+from datetime import date, datetime, time
 from uuid import UUID as StdUUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from application.services.meal_plan_service import ItemRef, MealItemInput, SlotPatchOperation
 from arclith.adapters.input.schemas.base_schema import BaseSchema
@@ -17,7 +17,12 @@ from domain.models.meal_item import MealItem
 from domain.models.meal_plan import MealPlan
 from domain.models.meal_slot import MealSlot
 from domain.models.recipe_preparation import RecipePreparationProgress
-from domain.models.recipe_snapshot import RecipeSnapshot
+from domain.models.preparation_task import (
+    PreparationTaskKind,
+    PreparationTaskProvenance,
+    PreparationTaskStatus,
+)
+from domain.models.recipe_snapshot import RecipePreparationConstraintSnapshot, RecipeSnapshot
 
 
 def _strip_slot_code(value: object) -> object:
@@ -54,6 +59,7 @@ class RecipeSnapshotSchema(BaseModel):
     ingredients: list[RecipeSnapshotIngredientSchema] = Field(default_factory=list)
     snapshot_taken_at: datetime
     recipe_version: int | None = None
+    preparation_constraints: list[RecipePreparationConstraintSnapshot] = Field(default_factory=list)
 
 
 class RecipePreparationTimerSchema(BaseModel):
@@ -86,6 +92,7 @@ class MealItemPayload(BaseModel):
     recipe_uuid: StdUUID | None = None
     recipe_snapshot: RecipeSnapshot | None = None
     preparation_progress: RecipePreparationProgress | None = None
+    service_time: time | None = None
     ingredient_uuid: StdUUID | None = None
     ingredient_name: str | None = None
     ingredient_quantity: float | None = Field(None, ge=0)
@@ -110,6 +117,8 @@ class MealItemSchema(BaseModel):
     recipe_status: str | None = None
     recipe_modified: bool = False
     preparation_progress: RecipePreparationProgressSchema | None = None
+    service_time: time | None = None
+    service_at: datetime | None = None
     ingredient_uuid: StdUUID | None = None
     ingredient_name: str | None = None
     ingredient_quantity: float | None = None
@@ -170,6 +179,79 @@ class MealSlotSchema(BaseModel):
     member_ids: list[StdUUID] = Field(default_factory=list)
     items: list[MealItemSchema] = Field(default_factory=list)
     routine_occurrences: list[MemberRoutineOccurrenceSchema] = Field(default_factory=list)
+
+
+class PreparationTaskSchema(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    uuid: StdUUID
+    meal_plan_uuid: StdUUID
+    plan_version: int | None = None
+    label: str
+    scheduled_at: datetime
+    calculated_scheduled_at: datetime
+    target_meal_at: datetime
+    source_meal_item_uuid: StdUUID | None = None
+    recipe_uuid: StdUUID | None = None
+    recipe_title: str | None = None
+    recipe_version: int | None = None
+    recipe_snapshot_taken_at: datetime | None = None
+    target_slot_code: str | None = None
+    source_step_uuid: StdUUID | None = None
+    source_step_rank: int | None = None
+    source_constraint_key: str | None = None
+    source_constraint_kind: str | None = None
+    kind: PreparationTaskKind
+    provenance: PreparationTaskProvenance
+    status: PreparationTaskStatus
+    manual_override: bool
+    completed_at: datetime | None = None
+    cancelled_at: datetime | None = None
+
+
+class PreparationPlanningWarningSchema(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    code: str
+    message: str
+    meal_plan_uuid: StdUUID
+    source_meal_item_uuid: StdUUID | None = None
+    source_constraint_key: str | None = None
+    target_meal_at: datetime | None = None
+    requires_confirmation: bool
+
+
+class PreparationTaskUpdateSchema(BaseModel):
+    status: PreparationTaskStatus | None = None
+    scheduled_at: datetime | None = None
+    revert_to_calculated: bool = False
+
+    @model_validator(mode="after")
+    def update_is_unambiguous(self) -> "PreparationTaskUpdateSchema":
+        if self.status is None and self.scheduled_at is None and not self.revert_to_calculated:
+            raise ValueError("at least one preparation task update is required")
+        if self.scheduled_at is not None and self.revert_to_calculated:
+            raise ValueError("scheduled_at and revert_to_calculated are mutually exclusive")
+        return self
+
+
+class PreparationPreviewRequestSchema(BaseModel):
+    recipe_uuid: StdUUID
+    slot_date: date
+    slot_code: SlotCode = Field(..., min_length=1, max_length=80)
+    service_time: time | None = None
+    headcount: int = Field(..., ge=1, le=99)
+
+    @field_validator("slot_code", mode="before")
+    @classmethod
+    def strip_slot_code(cls, value: object) -> object:
+        return _strip_slot_code(value)
+
+
+class PreparationPreviewSchema(BaseModel):
+    service_at: datetime
+    tasks: list[PreparationTaskSchema] = Field(default_factory=list)
+    warnings: list[PreparationPlanningWarningSchema] = Field(default_factory=list)
 
 
 class MealPlanCreateSchema(BaseModel):
@@ -240,6 +322,8 @@ class MealPlanSchema(BaseSchema):
     date_start: date
     date_end: date
     slots: list[MealSlotSchema] = Field(default_factory=list)
+    preparation_tasks: list[PreparationTaskSchema] = Field(default_factory=list)
+    preparation_warnings: list[PreparationPlanningWarningSchema] = Field(default_factory=list)
     migration_metadata: dict[str, str | int | float | bool | None] | None = None
 
 
@@ -278,6 +362,8 @@ def meal_plan_update_payload_to_domain(existing: MealPlan, payload: MealPlanUpda
         updated_by=existing.updated_by,
         version=existing.version,
         migration_metadata=existing.migration_metadata,
+        preparation_tasks=existing.preparation_tasks,
+        preparation_warnings=existing.preparation_warnings,
     )
 
 

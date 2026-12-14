@@ -1,6 +1,7 @@
 import json
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 import fastmcp
 import pytest
@@ -17,6 +18,7 @@ from adapters.output.memory.repository import (
 from application.services.meal_plan_service import MealPlanService
 from domain.models.enums import VacationPeriodSource
 from domain.models.school_vacation_period import SchoolVacationPeriod
+from domain.models.recipe_snapshot import RecipePreparationConstraintSnapshot, RecipeSnapshot
 from tests.units.factories import DEFAULT_DATE_START, meal_plan_payload
 
 
@@ -36,6 +38,38 @@ class FakeSchoolVacationCalendarClient:
                 end_date=date(2027, 2, 28),
             )
         ]
+
+
+class BourguignonRecipeClient(StaticRecipeClient):
+    async def get_recipe_snapshot(self, recipe_uuid):
+        return RecipeSnapshot(
+            recipe_uuid=recipe_uuid,
+            title="Bœuf bourguignon",
+            servings_default=4,
+            ingredients=[],
+            snapshot_taken_at=datetime(2027, 1, 1, tzinfo=timezone.utc),
+            recipe_version=7,
+            preparation_constraints=[
+                RecipePreparationConstraintSnapshot(
+                    key="marinade",
+                    label="Mettre le bœuf à mariner",
+                    kind="marinating",
+                    duration_type="passive",
+                    duration_minutes=24 * 60,
+                    reminder_lead_minutes=4 * 60,
+                    source_step_rank=1,
+                ),
+                RecipePreparationConstraintSnapshot(
+                    key="cuisson",
+                    label="Lancer la cuisson",
+                    kind="cooking",
+                    duration_type="passive",
+                    duration_minutes=4 * 60,
+                    depends_on=["marinade"],
+                    source_step_rank=2,
+                ),
+            ],
+        )
 
 
 @pytest.fixture
@@ -91,6 +125,63 @@ async def test_create_returns_plan(client):
     data = _data(result)
     assert data["name"] == "Semaine MCP"
     assert len(data["slots"]) == 14
+
+
+async def test_preparation_mcp_tools_preview_list_update_and_reconcile(client, service):
+    service._recipe_client = BourguignonRecipeClient()
+    recipe_uuid = uuid4()
+    preview = _data(await client.call_tool(
+        "preview_recipe_preparation",
+        {"payload": {
+            "recipe_uuid": str(recipe_uuid),
+            "slot_date": "2027-01-14",
+            "slot_code": "dinner",
+            "service_time": "20:00",
+            "headcount": 4,
+        }},
+    ))
+    assert len(preview["tasks"]) == 3
+
+    created = _data(await client.call_tool(
+        "create_meal_plan",
+        {"payload": {
+            "name": "Semaine bourguignon",
+            "date_start": "2027-01-14",
+            "date_end": "2027-01-14",
+        }},
+    ))
+    created = _data(await client.call_tool("patch_meal_plan_slots", {
+        "uuid": created["uuid"],
+        "expected_version": created["version"],
+        "payload": {"operations": [{
+            "op": "add_item",
+            "slot_date": "2027-01-14",
+            "slot_code": "dinner",
+            "item": {
+                "item_type": "recipe",
+                "recipe_uuid": str(recipe_uuid),
+                "headcount": 4,
+            },
+        }]},
+    }))
+    listed = _data(await client.call_tool("list_preparation_tasks", {
+        "date_from": "2027-01-13",
+        "date_to": "2027-01-14",
+    }))
+    assert len(listed) == 3
+
+    completed = _data(await client.call_tool("update_preparation_task", {
+        "uuid": listed[0]["uuid"],
+        "expected_version": listed[0]["plan_version"],
+        "payload": {"status": "completed"},
+    }))
+    assert completed["status"] == "completed"
+
+    reconciled = _data(await client.call_tool("reconcile_preparation_tasks", {
+        "meal_plan_uuid": created["uuid"],
+        "expected_version": completed["plan_version"],
+    }))
+    assert any(task["status"] == "completed" for task in reconciled["preparation_tasks"])
 
 
 async def test_get_found(client, created):

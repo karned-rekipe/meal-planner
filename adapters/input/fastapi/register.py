@@ -4,6 +4,7 @@ from adapters.input.fastapi.routers import (
     HouseholdScheduleRouter,
     MemberMealRoutineRouter,
     MealPlanRouter,
+    PreparationTaskRouter,
     TenantPreferencesRouter,
 )
 from arclith import Arclith
@@ -16,6 +17,7 @@ def register_routers(app: FastAPI, arclith: Arclith) -> None:
     service, logger = build_meal_plan_service(arclith)
     purge_registry.register("meal_plans", service.purge)
     app.include_router(MealPlanRouter(service, logger).router)
+    app.include_router(PreparationTaskRouter(service, logger).router)
     app.include_router(TenantPreferencesRouter(service, logger).router)
     app.include_router(HouseholdMemberRouter(service, logger).router)
     app.include_router(HouseholdScheduleRouter(service, logger).router)

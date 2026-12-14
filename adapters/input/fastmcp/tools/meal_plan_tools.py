@@ -12,6 +12,11 @@ from adapters.input.schemas.meal_plan_schema import (
     MealPlanPatchSchema,
     MealPlanSchema,
     MealPlanUpdateSchema,
+    PreparationPreviewRequestSchema,
+    PreparationPreviewSchema,
+    PreparationPlanningWarningSchema,
+    PreparationTaskSchema,
+    PreparationTaskUpdateSchema,
     meal_plan_create_payload_to_domain,
     meal_plan_to_summary,
     meal_plan_update_payload_to_domain,
@@ -45,6 +50,7 @@ from application.services.meal_plan_service import ItemRef
 from application.services.meal_plan_service import MealPlanService
 from arclith.domain.ports.logger import Logger
 from domain.models.enums import MealPlanStatus
+from domain.models.preparation_task import PreparationTaskStatus
 
 
 class MealPlanMCP:
@@ -201,6 +207,96 @@ class MealPlanMCP:
             await require_auth_mcp(ctx)
             await inject_tenant_uri(ctx)
             result = await service.refresh_recipe_snapshots(to_uuid6(StdUUID(uuid)), items, expected_version)
+            return MealPlanSchema.model_validate(result).model_dump(mode="json")
+
+        @self._mcp.tool
+        async def preview_recipe_preparation(
+            payload: PreparationPreviewRequestSchema,
+            ctx: fastmcp.Context | None = None,
+        ) -> dict:
+            """Preview timestamped preparation tasks before adding a recipe occurrence."""
+            await inject_tenant_uri(ctx)
+            service_at, tasks, warnings = await service.preview_recipe_preparation(
+                recipe_uuid=to_uuid6(payload.recipe_uuid),
+                slot_date=payload.slot_date,
+                slot_code=payload.slot_code,
+                service_time=payload.service_time,
+                headcount=payload.headcount,
+            )
+            return PreparationPreviewSchema(
+                service_at=service_at,
+                tasks=[PreparationTaskSchema.model_validate(task) for task in tasks],
+                warnings=[PreparationPlanningWarningSchema.model_validate(warning) for warning in warnings],
+            ).model_dump(mode="json")
+
+        @self._mcp.tool
+        async def list_preparation_tasks(
+            date_from: date | None = None,
+            date_to: date | None = None,
+            status: PreparationTaskStatus | None = None,
+            ctx: fastmcp.Context | None = None,
+        ) -> list[dict]:
+            """List preparation tasks independently of the visible meal-plan period."""
+            await inject_tenant_uri(ctx)
+            records = await service.list_preparation_tasks(
+                date_from=date_from,
+                date_to=date_to,
+                status=status,
+            )
+            return [
+                PreparationTaskSchema.model_validate({
+                    **task.model_dump(),
+                    "plan_version": plan_version,
+                }).model_dump(mode="json")
+                for task, plan_version in records
+            ]
+
+        @self._mcp.tool
+        async def list_preparation_warnings(
+            ctx: fastmcp.Context | None = None,
+        ) -> list[dict]:
+            """List unresolved preparation planning warnings requiring human attention."""
+            await inject_tenant_uri(ctx)
+            return [
+                PreparationPlanningWarningSchema.model_validate(warning).model_dump(mode="json")
+                for warning in await service.list_preparation_warnings()
+            ]
+
+        @self._mcp.tool
+        async def update_preparation_task(
+            uuid: str,
+            expected_version: int,
+            payload: PreparationTaskUpdateSchema,
+            ctx: fastmcp.Context | None = None,
+        ) -> dict:
+            """Complete, reschedule, or restore one preparation task with optimistic locking."""
+            await require_auth_mcp(ctx)
+            await inject_tenant_uri(ctx)
+            task, plan_version = await service.update_preparation_task(
+                to_uuid6(StdUUID(uuid)),
+                expected_plan_version=expected_version,
+                status=payload.status,
+                scheduled_at=payload.scheduled_at,
+                revert_to_calculated=payload.revert_to_calculated,
+            )
+            return PreparationTaskSchema.model_validate({
+                **task.model_dump(),
+                "plan_version": plan_version,
+            }).model_dump(mode="json")
+
+        @self._mcp.tool
+        async def reconcile_preparation_tasks(
+            meal_plan_uuid: str,
+            expected_version: int,
+            ctx: fastmcp.Context | None = None,
+        ) -> dict:
+            """Recalculate generated preparation tasks from the stored recipe snapshots."""
+            await require_auth_mcp(ctx)
+            await inject_tenant_uri(ctx)
+            result = await service.reconcile_preparation_tasks(
+                to_uuid6(StdUUID(meal_plan_uuid)),
+                expected_version,
+            )
             return MealPlanSchema.model_validate(result).model_dump(mode="json")
 
         @self._mcp.tool

@@ -1,8 +1,10 @@
 import asyncio
+import math
 import unicodedata
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Literal
 from uuid import NAMESPACE_URL, UUID, uuid5
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field, field_validator
 from uuid6 import UUID as UUID7
@@ -47,10 +49,17 @@ from domain.models.member_meal_routine import (
     MemberRoutineOccurrence,
     MemberRoutineOccurrenceException,
 )
+from domain.models.preparation_task import (
+    PreparationPlanningWarning,
+    PreparationTask,
+    PreparationTaskKind,
+    PreparationTaskProvenance,
+    PreparationTaskStatus,
+)
 from domain.models.recipe_preparation import RecipePreparationProgress
 from domain.models.recipe_snapshot import RecipeSnapshot
 from domain.models.school_vacation_period import SchoolVacationPeriod
-from domain.models.tenant_preferences import TenantPreferences
+from domain.models.tenant_preferences import MealSlotDefinition, TenantPreferences
 from domain.ports.output.household_schedule_repository import HouseholdScheduleRepository
 from domain.ports.output.household_member_repository import HouseholdMemberRepository
 from domain.ports.output.meal_plan_repository import MealPlanRepository
@@ -139,6 +148,7 @@ class MealItemInput(BaseModel):
     recipe_uuid: UUID | None = None
     recipe_snapshot: RecipeSnapshot | None = None
     preparation_progress: RecipePreparationProgress | None = None
+    service_time: time | None = None
     ingredient_uuid: UUID | None = None
     ingredient_name: str | None = None
     ingredient_quantity: float | None = Field(None, ge=0)
@@ -217,6 +227,7 @@ class MealPlanService(BaseService[MealPlan]):
             return self._idempotency_cache[idempotency_key]
         completed = await self._complete_plan_slots(entity)
         plan = await self._prepare_for_save(completed)
+        plan = await self._reconcile_preparation_plan(plan)
         if plan.status == MealPlanStatus.CONFIRMED:
             await self._assert_no_confirmed_overlap(plan.date_start, plan.date_end)
         created = await super().create(plan)
@@ -230,7 +241,7 @@ class MealPlanService(BaseService[MealPlan]):
             return None
         plan = await self._apply_household_schedule(plan)
         plan = await self._apply_member_routines(plan)
-        return await self._enrich_recipe_status(plan)
+        return self._with_snapshot_stale_warnings(await self._enrich_recipe_status(plan))
 
     async def update(self, entity: MealPlan) -> MealPlan:
         return await self.update_with_expected(entity.uuid, entity, entity.version)
@@ -249,6 +260,7 @@ class MealPlanService(BaseService[MealPlan]):
         )
         completed = await self._complete_plan_slots(plan)
         plan = await self._prepare_for_save(completed)
+        plan = await self._reconcile_preparation_plan(plan)
         if plan.status == MealPlanStatus.CONFIRMED:
             await self._assert_no_confirmed_overlap(plan.date_start, plan.date_end, exclude_uuid=plan.uuid)
         updated = plan.model_copy(
@@ -289,6 +301,7 @@ class MealPlanService(BaseService[MealPlan]):
             },
         )
         updated = await self._complete_plan_slots(updated)
+        updated = await self._reconcile_preparation_plan(updated)
         return await self._meal_plan_repo.update(updated)
 
     async def transition_status(
@@ -316,6 +329,7 @@ class MealPlanService(BaseService[MealPlan]):
                 "updated_at": datetime.now(timezone.utc),
             },
         )
+        updated = await self._reconcile_preparation_plan(updated)
         return await self._meal_plan_repo.update(updated)
 
     async def delete_with_expected(self, uuid: UUID, expected_version: int) -> None:
@@ -357,6 +371,7 @@ class MealPlanService(BaseService[MealPlan]):
                 "updated_at": datetime.now(timezone.utc),
             },
         )
+        updated = await self._reconcile_preparation_plan(updated)
         return await self._meal_plan_repo.update(updated)
 
     async def find_page_filtered(
@@ -441,6 +456,7 @@ class MealPlanService(BaseService[MealPlan]):
                 "updated_at": datetime.now(timezone.utc),
             },
         )
+        updated = await self._reconcile_preparation_plan(updated)
         persisted = await self._meal_plan_repo.update(updated)
         projected = await self._project_plan_to_range(persisted, range_start, range_end)
         return projected
@@ -470,8 +486,151 @@ class MealPlanService(BaseService[MealPlan]):
             },
         )
         if self._tenant_preferences_repo is None:
-            return updated
-        return await self._tenant_preferences_repo.save_singleton(updated)
+            saved = updated
+        else:
+            saved = await self._tenant_preferences_repo.save_singleton(updated)
+        await self._reconcile_all_preparation_plans(saved)
+        return saved
+
+    async def preview_recipe_preparation(
+        self,
+        *,
+        recipe_uuid: UUID,
+        slot_date: date,
+        slot_code: SlotCode,
+        headcount: int,
+        service_time: time | None = None,
+    ) -> tuple[datetime, list[PreparationTask], list[PreparationPlanningWarning]]:
+        snapshot = await self._get_recipe_snapshot(recipe_uuid)
+        plan_uuid = UUID7(str(uuid5(
+            NAMESPACE_URL,
+            f"preparation-preview:{recipe_uuid}:{slot_date.isoformat()}:{slot_code}:{service_time}:{headcount}",
+        )))
+        item = MealItem(
+            uuid=uuid5(NAMESPACE_URL, f"preparation-preview-item:{plan_uuid}"),
+            position=0,
+            item_type=MealItemType.RECIPE,
+            headcount=headcount,
+            recipe_uuid=recipe_uuid,
+            recipe_snapshot=snapshot,
+            service_time=service_time,
+        )
+        preview = MealPlan(
+            uuid=plan_uuid,
+            name="Aperçu des préparations",
+            date_start=slot_date,
+            date_end=slot_date,
+            slots=[MealSlot(date=slot_date, slot_code=slot_code, headcount=headcount, items=[item])],
+        )
+        reconciled = await self._reconcile_preparation_plan(preview)
+        reconciled_item = reconciled.slots[0].items[0]
+        if reconciled_item.service_at is None:
+            raise InvalidMealPlanOperation("L'heure de service ne peut pas être calculée pour ce repas.")
+        return reconciled_item.service_at, reconciled.preparation_tasks, reconciled.preparation_warnings
+
+    async def list_preparation_tasks(
+        self,
+        *,
+        date_from: date | None = None,
+        date_to: date | None = None,
+        status: PreparationTaskStatus | None = None,
+    ) -> list[tuple[PreparationTask, int]]:
+        records: list[tuple[PreparationTask, int]] = []
+        zone = ZoneInfo((await self.get_tenant_preferences()).timezone)
+        for plan in await self._meal_plan_repo.find_all():
+            if plan.is_deleted:
+                continue
+            for task in plan.preparation_tasks:
+                local_date = task.scheduled_at.astimezone(zone).date()
+                if date_from is not None and local_date < date_from:
+                    continue
+                if date_to is not None and local_date > date_to:
+                    continue
+                if status is not None and task.status != status:
+                    continue
+                records.append((task, plan.version))
+        return sorted(records, key=lambda record: (record[0].scheduled_at, record[0].label.casefold()))
+
+    async def list_preparation_warnings(self) -> list[PreparationPlanningWarning]:
+        warnings: list[PreparationPlanningWarning] = []
+        for plan in await self._meal_plan_repo.find_all():
+            if plan.is_deleted:
+                continue
+            enriched = self._with_snapshot_stale_warnings(await self._enrich_recipe_status(plan))
+            warnings.extend(enriched.preparation_warnings)
+        return sorted(
+            warnings,
+            key=lambda warning: (
+                warning.target_meal_at or datetime.max.replace(tzinfo=timezone.utc),
+                warning.code,
+            ),
+        )
+
+    async def update_preparation_task(
+        self,
+        task_uuid: UUID,
+        *,
+        expected_plan_version: int,
+        status: PreparationTaskStatus | None = None,
+        scheduled_at: datetime | None = None,
+        revert_to_calculated: bool = False,
+    ) -> tuple[PreparationTask, int]:
+        for plan in await self._meal_plan_repo.find_all():
+            if plan.is_deleted:
+                continue
+            task_index = next(
+                (index for index, task in enumerate(plan.preparation_tasks) if task.uuid == task_uuid),
+                None,
+            )
+            if task_index is None:
+                continue
+            self._assert_version(plan, expected_plan_version)
+            task = plan.preparation_tasks[task_index]
+            updates: dict[str, object] = {}
+            if revert_to_calculated:
+                updates.update(
+                    scheduled_at=task.calculated_scheduled_at,
+                    manual_override=False,
+                )
+            elif scheduled_at is not None:
+                if scheduled_at.utcoffset() is None:
+                    raise InvalidMealPlanOperation("scheduled_at must be timezone-aware")
+                updates.update(scheduled_at=scheduled_at.astimezone(timezone.utc), manual_override=True)
+            if status is not None:
+                updates["status"] = status
+                updates["completed_at"] = datetime.now(timezone.utc) if status == PreparationTaskStatus.COMPLETED else None
+                updates["cancelled_at"] = datetime.now(timezone.utc) if status == PreparationTaskStatus.CANCELLED else None
+            updated_task = PreparationTask.model_validate({**task.model_dump(), **updates})
+            tasks = list(plan.preparation_tasks)
+            tasks[task_index] = updated_task
+            updated_plan = plan.model_copy(
+                update={
+                    "preparation_tasks": tasks,
+                    "version": plan.version + 1,
+                    "updated_at": datetime.now(timezone.utc),
+                },
+            )
+            await self._meal_plan_repo.update(updated_plan)
+            return updated_task, updated_plan.version
+        raise InvalidMealPlanOperation(f"preparation task {task_uuid} not found")
+
+    async def reconcile_preparation_tasks(self, uuid: UUID, expected_version: int) -> MealPlan:
+        existing = await self._get_existing(uuid)
+        self._assert_version(existing, expected_version)
+        reconciled = await self._reconcile_preparation_plan(existing)
+        if (
+            reconciled.slots == existing.slots
+            and reconciled.preparation_tasks == existing.preparation_tasks
+            and reconciled.preparation_warnings == existing.preparation_warnings
+        ):
+            return existing
+        updated = reconciled.model_copy(
+            update={
+                "version": existing.version + 1,
+                "updated_at": datetime.now(timezone.utc),
+            },
+        )
+        return await self._meal_plan_repo.update(updated)
 
     async def get_household_schedule(self) -> tuple[HouseholdSchedule, list[HouseholdScheduleRule]]:
         if self._household_schedule_repo is None:
@@ -1324,7 +1483,8 @@ class MealPlanService(BaseService[MealPlan]):
         projected = plan.model_copy(update={"date_start": date_start, "date_end": date_end, "slots": slots})
         projected = await self._apply_household_schedule(projected)
         projected = await self._with_legacy_entries(projected, hydrate_recipe_snapshots=hydrate_legacy_recipes)
-        return await self._apply_member_routines(projected)
+        projected = await self._apply_member_routines(projected)
+        return self._with_snapshot_stale_warnings(await self._enrich_recipe_status(projected))
 
     async def _complete_plan_slots(self, plan: MealPlan) -> MealPlan:
         slot_codes = await self._meal_slot_codes()
@@ -1679,6 +1839,371 @@ class MealPlanService(BaseService[MealPlan]):
             return "dinner"
         return "dinner"
 
+    async def _reconcile_all_preparation_plans(self, preferences: TenantPreferences) -> None:
+        for plan in await self._meal_plan_repo.find_all():
+            if plan.is_deleted:
+                continue
+            reconciled = await self._reconcile_preparation_plan(plan, preferences=preferences)
+            if (
+                reconciled.slots == plan.slots
+                and reconciled.preparation_tasks == plan.preparation_tasks
+                and reconciled.preparation_warnings == plan.preparation_warnings
+            ):
+                continue
+            await self._meal_plan_repo.update(
+                reconciled.model_copy(
+                    update={
+                        "version": plan.version + 1,
+                        "updated_at": datetime.now(timezone.utc),
+                    },
+                )
+            )
+
+    async def _reconcile_preparation_plan(
+        self,
+        plan: MealPlan,
+        *,
+        preferences: TenantPreferences | None = None,
+        now: datetime | None = None,
+    ) -> MealPlan:
+        resolved_preferences = preferences or await self.get_tenant_preferences()
+        now_utc = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        slot_definitions = {slot.code: slot for slot in resolved_preferences.meal_slots}
+        calculated_tasks: list[PreparationTask] = []
+        warnings: list[PreparationPlanningWarning] = []
+        reconciled_slots: list[MealSlot] = []
+
+        for slot in plan.slots:
+            reconciled_items: list[MealItem] = []
+            for item in slot.items:
+                if item.item_type != MealItemType.RECIPE or item.recipe_snapshot is None or item.recipe_uuid is None:
+                    reconciled_items.append(item)
+                    continue
+                service_at, service_warnings = self._resolve_service_at(
+                    plan,
+                    slot,
+                    item,
+                    preferences=resolved_preferences,
+                    slot_definitions=slot_definitions,
+                )
+                warnings.extend(service_warnings)
+                reconciled_item = item.model_copy(update={"service_at": service_at})
+                reconciled_items.append(reconciled_item)
+                if service_at is None or not item.recipe_snapshot.preparation_constraints:
+                    continue
+                item_tasks, item_warnings = self._calculate_preparation_tasks(
+                    plan,
+                    slot,
+                    reconciled_item,
+                    service_at=service_at,
+                    now=now_utc,
+                )
+                calculated_tasks.extend(item_tasks)
+                warnings.extend(item_warnings)
+            reconciled_slots.append(slot.model_copy(update={"items": reconciled_items}))
+
+        tasks, retention_warnings = self._merge_preparation_tasks(
+            plan,
+            calculated_tasks,
+        )
+        warnings.extend(retention_warnings)
+        warnings.sort(
+            key=lambda warning: (
+                warning.target_meal_at or datetime.max.replace(tzinfo=timezone.utc),
+                warning.code,
+                str(warning.source_meal_item_uuid or ""),
+            )
+        )
+        return plan.model_copy(
+            update={
+                "slots": reconciled_slots,
+                "preparation_tasks": tasks,
+                "preparation_warnings": warnings,
+            },
+        )
+
+    @staticmethod
+    def _resolve_service_at(
+        plan: MealPlan,
+        slot: MealSlot,
+        item: MealItem,
+        *,
+        preferences: TenantPreferences,
+        slot_definitions: dict[str, MealSlotDefinition],
+    ) -> tuple[datetime | None, list[PreparationPlanningWarning]]:
+        definition = slot_definitions.get(slot.slot_code)
+        if definition is None:
+            return None, [PreparationPlanningWarning(
+                code="unknown_meal_slot",
+                message=f"Le créneau {slot.slot_code} ne possède pas d'heure de service configurée.",
+                meal_plan_uuid=plan.uuid,
+                source_meal_item_uuid=item.uuid,
+            )]
+
+        target_time = item.service_time or definition.local_time
+        zone = ZoneInfo(preferences.timezone)
+        local_naive = datetime.combine(slot.date, target_time)
+        first = local_naive.replace(tzinfo=zone, fold=0)
+        second = local_naive.replace(tzinfo=zone, fold=1)
+
+        def round_trips(value: datetime) -> bool:
+            return value.astimezone(timezone.utc).astimezone(zone).replace(tzinfo=None) == local_naive
+
+        valid_first = round_trips(first)
+        valid_second = round_trips(second)
+        if not valid_first and not valid_second:
+            return None, [PreparationPlanningWarning(
+                code="nonexistent_local_time",
+                message=(
+                    f"L'heure locale {target_time.strftime('%H:%M')} n'existe pas le {slot.date.isoformat()} "
+                    f"dans le fuseau {preferences.timezone}."
+                ),
+                meal_plan_uuid=plan.uuid,
+                source_meal_item_uuid=item.uuid,
+            )]
+        if valid_first and valid_second and first.utcoffset() != second.utcoffset():
+            return None, [PreparationPlanningWarning(
+                code="ambiguous_local_time",
+                message=(
+                    f"L'heure locale {target_time.strftime('%H:%M')} existe deux fois le {slot.date.isoformat()} "
+                    f"dans le fuseau {preferences.timezone}; une validation humaine est requise."
+                ),
+                meal_plan_uuid=plan.uuid,
+                source_meal_item_uuid=item.uuid,
+            )]
+        selected = first if valid_first else second
+        return selected.astimezone(timezone.utc), []
+
+    @staticmethod
+    def _calculate_preparation_tasks(
+        plan: MealPlan,
+        slot: MealSlot,
+        item: MealItem,
+        *,
+        service_at: datetime,
+        now: datetime,
+    ) -> tuple[list[PreparationTask], list[PreparationPlanningWarning]]:
+        snapshot = item.recipe_snapshot
+        assert snapshot is not None
+        constraints = snapshot.preparation_constraints
+        by_key = {constraint.key: constraint for constraint in constraints}
+        if len(by_key) != len(constraints):
+            return [], [PreparationPlanningWarning(
+                code="duplicate_constraint_key",
+                message="La recette contient plusieurs contraintes de préparation avec la même clé.",
+                meal_plan_uuid=plan.uuid,
+                source_meal_item_uuid=item.uuid,
+                target_meal_at=service_at,
+            )]
+
+        for constraint in constraints:
+            missing = sorted(set(constraint.depends_on) - set(by_key))
+            if missing:
+                return [], [PreparationPlanningWarning(
+                    code="unknown_constraint_dependency",
+                    message=(
+                        f"La contrainte {constraint.key} dépend de contraintes absentes: {', '.join(missing)}."
+                    ),
+                    meal_plan_uuid=plan.uuid,
+                    source_meal_item_uuid=item.uuid,
+                    source_constraint_key=constraint.key,
+                    target_meal_at=service_at,
+                )]
+
+        pending = set(by_key)
+        resolved: set[str] = set()
+        ordered_keys: list[str] = []
+        while pending:
+            ready = sorted(key for key in pending if set(by_key[key].depends_on) <= resolved)
+            if not ready:
+                return [], [PreparationPlanningWarning(
+                    code="cyclic_constraint_dependencies",
+                    message="Les contraintes de préparation de la recette contiennent un cycle.",
+                    meal_plan_uuid=plan.uuid,
+                    source_meal_item_uuid=item.uuid,
+                    target_meal_at=service_at,
+                )]
+            ordered_keys.extend(ready)
+            resolved.update(ready)
+            pending -= set(ready)
+
+        dependents: dict[str, list[str]] = {key: [] for key in by_key}
+        for constraint in constraints:
+            for dependency in constraint.depends_on:
+                dependents[dependency].append(constraint.key)
+
+        starts: dict[str, datetime] = {}
+        headcount = MealPlanService._item_headcount(item, slot.headcount, snapshot.servings_default)
+        for key in reversed(ordered_keys):
+            constraint = by_key[key]
+            finish = min((starts[dependent] for dependent in dependents[key]), default=service_at)
+            scale = headcount / snapshot.servings_default if constraint.scales_with_servings else 1.0
+            duration_minutes = max(1, math.ceil(constraint.duration_minutes * scale))
+            starts[key] = finish - timedelta(minutes=duration_minutes)
+
+        tasks: list[PreparationTask] = []
+        warnings: list[PreparationPlanningWarning] = []
+        for key in ordered_keys:
+            constraint = by_key[key]
+            start_at = starts[key]
+            task = MealPlanService._automatic_preparation_task(
+                plan,
+                item,
+                constraint_key=constraint.key,
+                constraint_kind=constraint.kind,
+                label=constraint.label,
+                kind=PreparationTaskKind.START,
+                scheduled_at=start_at,
+                target_meal_at=service_at,
+                source_step_uuid=constraint.source_step_uuid,
+                source_step_rank=constraint.source_step_rank,
+                target_slot_code=slot.slot_code,
+            )
+            tasks.append(task)
+            if constraint.reminder_lead_minutes is not None:
+                reminder_at = start_at - timedelta(minutes=constraint.reminder_lead_minutes)
+                tasks.append(
+                    MealPlanService._automatic_preparation_task(
+                        plan,
+                        item,
+                        constraint_key=constraint.key,
+                        constraint_kind=constraint.kind,
+                        label=f"Rappel — {constraint.label}",
+                        kind=PreparationTaskKind.REMINDER,
+                        scheduled_at=reminder_at,
+                        target_meal_at=service_at,
+                        source_step_uuid=constraint.source_step_uuid,
+                        source_step_rank=constraint.source_step_rank,
+                        target_slot_code=slot.slot_code,
+                    )
+                )
+            earliest_at = min(task.scheduled_at for task in tasks if task.source_constraint_key == constraint.key)
+            if earliest_at < now:
+                warnings.append(PreparationPlanningWarning(
+                    code="insufficient_lead_time",
+                    message=(
+                        f"Le temps disponible est insuffisant pour « {constraint.label} » avant le repas "
+                        f"du {slot.date.isoformat()}."
+                    ),
+                    meal_plan_uuid=plan.uuid,
+                    source_meal_item_uuid=item.uuid,
+                    source_constraint_key=constraint.key,
+                    target_meal_at=service_at,
+                ))
+        return tasks, warnings
+
+    @staticmethod
+    def _automatic_preparation_task(
+        plan: MealPlan,
+        item: MealItem,
+        *,
+        constraint_key: str,
+        constraint_kind: str,
+        label: str,
+        kind: PreparationTaskKind,
+        scheduled_at: datetime,
+        target_meal_at: datetime,
+        source_step_uuid: UUID | None,
+        source_step_rank: int,
+        target_slot_code: SlotCode,
+    ) -> PreparationTask:
+        snapshot = item.recipe_snapshot
+        assert snapshot is not None and item.recipe_uuid is not None
+        stable_key = (
+            f"preparation-task:{plan.uuid}:{item.uuid}:{item.recipe_uuid}:"
+            f"{constraint_key}:{kind.value}"
+        )
+        return PreparationTask(
+            uuid=uuid5(NAMESPACE_URL, stable_key),
+            meal_plan_uuid=plan.uuid,
+            label=label,
+            scheduled_at=scheduled_at,
+            calculated_scheduled_at=scheduled_at,
+            target_meal_at=target_meal_at,
+            source_meal_item_uuid=item.uuid,
+            recipe_uuid=item.recipe_uuid,
+            recipe_title=snapshot.title,
+            recipe_version=snapshot.recipe_version,
+            recipe_snapshot_taken_at=snapshot.snapshot_taken_at,
+            target_slot_code=target_slot_code,
+            source_step_uuid=source_step_uuid,
+            source_step_rank=source_step_rank,
+            source_constraint_key=constraint_key,
+            source_constraint_kind=constraint_kind,
+            kind=kind,
+            provenance=PreparationTaskProvenance.AUTOMATIC,
+        )
+
+    @staticmethod
+    def _merge_preparation_tasks(
+        plan: MealPlan,
+        calculated_tasks: list[PreparationTask],
+    ) -> tuple[list[PreparationTask], list[PreparationPlanningWarning]]:
+        existing_by_uuid = {task.uuid: task for task in plan.preparation_tasks}
+        calculated_uuids = {task.uuid for task in calculated_tasks}
+        merged: list[PreparationTask] = []
+        warnings: list[PreparationPlanningWarning] = []
+
+        for calculated in calculated_tasks:
+            existing = existing_by_uuid.get(calculated.uuid)
+            if existing is None:
+                merged.append(calculated)
+                continue
+            if existing.status == PreparationTaskStatus.COMPLETED:
+                merged.append(existing)
+                if (
+                    existing.calculated_scheduled_at != calculated.calculated_scheduled_at
+                    or existing.target_meal_at != calculated.target_meal_at
+                ):
+                    warnings.append(PreparationPlanningWarning(
+                        code="completed_task_retained",
+                        message=(
+                            f"La tâche terminée « {existing.label} » est conservée dans l'historique malgré "
+                            "la modification du repas."
+                        ),
+                        meal_plan_uuid=plan.uuid,
+                        source_meal_item_uuid=existing.source_meal_item_uuid,
+                        source_constraint_key=existing.source_constraint_key,
+                        target_meal_at=calculated.target_meal_at,
+                        requires_confirmation=False,
+                    ))
+                continue
+            if existing.manual_override:
+                merged.append(calculated.model_copy(update={
+                    "scheduled_at": existing.scheduled_at,
+                    "manual_override": True,
+                    "status": existing.status,
+                    "completed_at": existing.completed_at,
+                    "cancelled_at": existing.cancelled_at,
+                }))
+                continue
+            merged.append(calculated.model_copy(update={
+                "status": existing.status,
+                "completed_at": existing.completed_at,
+                "cancelled_at": existing.cancelled_at,
+            }))
+
+        for existing in plan.preparation_tasks:
+            if existing.uuid in calculated_uuids:
+                continue
+            if existing.provenance == PreparationTaskProvenance.MANUAL:
+                merged.append(existing)
+            elif existing.status == PreparationTaskStatus.COMPLETED:
+                merged.append(existing)
+                warnings.append(PreparationPlanningWarning(
+                    code="completed_task_retained",
+                    message=(
+                        f"La tâche terminée « {existing.label} » reste disponible dans l'historique alors que "
+                        "sa contrainte source n'est plus planifiée."
+                    ),
+                    meal_plan_uuid=plan.uuid,
+                    source_meal_item_uuid=existing.source_meal_item_uuid,
+                    source_constraint_key=existing.source_constraint_key,
+                    target_meal_at=existing.target_meal_at,
+                    requires_confirmation=False,
+                ))
+        return sorted(merged, key=lambda task: (task.scheduled_at, task.label.casefold())), warnings
+
     async def _prepare_for_save(self, plan: MealPlan) -> MealPlan:
         slots = []
         for slot in plan.slots:
@@ -1714,6 +2239,7 @@ class MealPlanService(BaseService[MealPlan]):
             "recipe_uuid": item.recipe_uuid,
             "recipe_snapshot": snapshot,
             "preparation_progress": item.preparation_progress,
+            "service_time": item.service_time,
             "ingredient_uuid": item.ingredient_uuid,
             "ingredient_name": ingredient_name,
             "ingredient_quantity": item.ingredient_quantity,
@@ -1897,6 +2423,25 @@ class MealPlanService(BaseService[MealPlan]):
 
         slots = await asyncio.gather(*(enrich_slot(slot) for slot in plan.slots))
         return plan.model_copy(update={"slots": slots})
+
+    @staticmethod
+    def _with_snapshot_stale_warnings(plan: MealPlan) -> MealPlan:
+        warnings = [warning for warning in plan.preparation_warnings if warning.code != "recipe_snapshot_stale"]
+        for slot in plan.slots:
+            for item in slot.items:
+                if item.item_type != MealItemType.RECIPE or not item.recipe_modified:
+                    continue
+                warnings.append(PreparationPlanningWarning(
+                    code="recipe_snapshot_stale",
+                    message=(
+                        f"La recette « {item.recipe_snapshot.title if item.recipe_snapshot else item.recipe_uuid} » "
+                        "a changé depuis le calcul des préparations. Rafraîchis son snapshot avant de recalculer."
+                    ),
+                    meal_plan_uuid=plan.uuid,
+                    source_meal_item_uuid=item.uuid,
+                    target_meal_at=item.service_at,
+                ))
+        return plan.model_copy(update={"preparation_warnings": warnings})
 
     async def _get_existing(self, uuid: UUID) -> MealPlan:
         existing = await super().read(_repository_uuid(uuid))

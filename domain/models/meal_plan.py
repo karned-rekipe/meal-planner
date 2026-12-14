@@ -5,6 +5,7 @@ from pydantic import Field, field_validator, model_validator
 from arclith.domain.models.entity import Entity
 from domain.models.enums import DEFAULT_SLOT_CODES, MealPlanStatus, SlotCode
 from domain.models.meal_slot import MealSlot
+from domain.models.preparation_task import PreparationPlanningWarning, PreparationTask
 
 
 class MealPlan(Entity):
@@ -19,6 +20,8 @@ class MealPlan(Entity):
     date_start: date
     date_end: date
     slots: list[MealSlot] = Field(default_factory=list)
+    preparation_tasks: list[PreparationTask] = Field(default_factory=list)
+    preparation_warnings: list[PreparationPlanningWarning] = Field(default_factory=list)
     migration_metadata: dict[str, str | int | float | bool | None] | None = None
 
     @field_validator("name", mode="before")

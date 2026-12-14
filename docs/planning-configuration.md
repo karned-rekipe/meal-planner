@@ -140,3 +140,43 @@ Pour la plage demandée et la zone choisie, elle :
 5. refuse toute réconciliation si la source renvoie une liste vide.
 
 Une indisponibilité ou une réponse invalide de la source est exposée en REST avec un statut `502` et remonte comme erreur MCP, sans fuite du payload brut du fournisseur.
+
+## Rétroplanning des préparations
+
+Chaque définition de créneau (`meal_slots`) possède une heure locale `local_time` et les préférences du tenant portent un fuseau IANA `timezone`. Les valeurs par défaut restent `12:00` pour `lunch`, `20:00` pour `dinner` et `Europe/Paris`. Une occurrence de recette peut fournir un `service_time` propre qui surcharge l'heure du créneau. Le service résout alors `service_at` en UTC et le restitue sur l'item.
+
+Le snapshot détenu par Meal Planner copie les contraintes structurées exposées par Recipe. Une contrainte contient une clé stable, une durée, son type actif ou passif, ses dépendances, son étape source et éventuellement une avance de rappel. Le calcul remonte depuis `service_at` en suivant le graphe de dépendances. Les durées sont des durées écoulées en UTC : une attente de 24 heures reste bien égale à 24 heures lors d'un changement d'heure.
+
+Pour chaque occurrence de recette, les tâches générées ont un UUID déterministe lié au plan, à l'item, à la recette, à la contrainte et au type de tâche. Cette identité rend la réconciliation idempotente et permet de déplacer un repas sans recréer artificiellement ses tâches. Chaque tâche conserve la version et la date du snapshot Recipe qui l'a produite.
+
+Règles de réconciliation :
+
+- une tâche automatique non terminée suit les changements de date, de créneau, d'heure de service, de fuseau et de snapshot ;
+- une tâche automatique non terminée disparaît si son occurrence source disparaît ;
+- une tâche terminée est conservée comme historique et produit un avertissement si sa source ou sa date calculée change ;
+- un horaire ajusté manuellement est conservé tandis que `calculated_scheduled_at` continue de refléter le calcul courant ; l'action de rétablissement retire explicitement cet override ;
+- les items manuels et notes du planning ne sont jamais modifiés par la réconciliation ;
+- une dépendance absente, un cycle, une heure locale ambiguë ou inexistante bloque uniquement les tâches incertaines et produit un avertissement nécessitant une décision humaine ;
+- un délai déjà dépassé produit `insufficient_lead_time` sans inventer un nouvel horaire.
+
+### Contrat REST
+
+| Besoin | Méthode et route |
+|---|---|
+| Prévisualiser avant ajout | `POST /v1/preparation-tasks/preview` |
+| Lister les tâches par période ou statut | `GET /v1/preparation-tasks/` |
+| Lister les avertissements | `GET /v1/preparation-tasks/warnings` |
+| Terminer, déplacer ou rétablir une tâche | `PATCH /v1/preparation-tasks/{uuid}` |
+| Forcer une réconciliation idempotente | `POST /v1/preparation-tasks/reconcile/{meal_plan_uuid}` |
+
+Les deux écritures exigent `If-Match` avec la version du plan. La liste des tâches expose `plan_version` pour fournir ce verrou au client. Les tâches peuvent être demandées avant le début de la période visible du planning : la marinade du mercredi reste donc accessible quand le repas est prévu le jeudi.
+
+### Outils MCP
+
+- `preview_recipe_preparation`
+- `list_preparation_tasks`
+- `list_preparation_warnings`
+- `update_preparation_task`
+- `reconcile_preparation_tasks`
+
+Les outils d'écriture exigent l'authentification et un `expected_version`. Les lectures et écritures restent tenant-aware comme les autres surfaces Meal Planner.
