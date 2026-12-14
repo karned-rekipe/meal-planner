@@ -6,7 +6,11 @@ import httpx
 
 from domain.exceptions import IngredientNotFound, RecipeNotEligible, RecipeNotFound
 from domain.models.ingredient_snapshot import IngredientSnapshot
-from domain.models.recipe_snapshot import RecipeSnapshot, RecipeSnapshotIngredient
+from domain.models.recipe_snapshot import (
+    RecipePreparationConstraintSnapshot,
+    RecipeSnapshot,
+    RecipeSnapshotIngredient,
+)
 from domain.ports.output.recipe_client import RecipeClient
 
 
@@ -35,6 +39,7 @@ class RecipeHttpClient(RecipeClient):
             ingredients=[self._ingredient_to_snapshot(item) for item in ingredients],
             snapshot_taken_at=datetime.now(timezone.utc),
             recipe_version=int(recipe["version"]) if recipe.get("version") is not None else None,
+            preparation_constraints=self._preparation_constraints(recipe),
         )
 
     async def get_recipe_status(self, recipe_uuid: UUID) -> dict[str, str | int | None]:
@@ -144,3 +149,51 @@ class RecipeHttpClient(RecipeClient):
                 if value is not None:
                     total += int(value)
         return total or None
+
+    @staticmethod
+    def _preparation_constraints(recipe: dict[str, Any]) -> list[RecipePreparationConstraintSnapshot]:
+        result: list[RecipePreparationConstraintSnapshot] = []
+        previous_legacy_key: str | None = None
+        for step in sorted(recipe.get("steps") or [], key=lambda item: int(item.get("rank") or 0)):
+            raw_step_uuid = step.get("uuid")
+            step_uuid = UUID(str(raw_step_uuid)) if raw_step_uuid else None
+            step_rank = int(step.get("rank") or 1)
+            explicit = step.get("timing_constraints") or []
+            if explicit:
+                result.extend(
+                    RecipePreparationConstraintSnapshot(
+                        **constraint,
+                        source_step_uuid=step_uuid,
+                        source_step_rank=step_rank,
+                        source="explicit",
+                    )
+                    for constraint in explicit
+                )
+                continue
+
+            step_token = str(step_uuid or f"rank-{step_rank}")
+            legacy_definitions = (
+                ("preparation_time", "active", "active", f"Préparer — {step.get('name') or f'étape {step_rank}'}"),
+                ("cooking_time", "cooking", "passive", f"Lancer la cuisson — {step.get('name') or f'étape {step_rank}'}"),
+                ("rest_time", "resting", "passive", f"Laisser reposer — {step.get('name') or f'étape {step_rank}'}"),
+            )
+            for field_name, kind, duration_type, label in legacy_definitions:
+                duration = step.get(field_name)
+                if duration is None or int(duration) <= 0:
+                    continue
+                key = f"step:{step_token}:{field_name}"
+                result.append(
+                    RecipePreparationConstraintSnapshot(
+                        key=key,
+                        label=label,
+                        kind=kind,
+                        duration_type=duration_type,
+                        duration_minutes=int(duration),
+                        depends_on=[previous_legacy_key] if previous_legacy_key else [],
+                        source_step_uuid=step_uuid,
+                        source_step_rank=step_rank,
+                        source="legacy_duration",
+                    )
+                )
+                previous_legacy_key = key
+        return result

@@ -169,3 +169,40 @@ def test_ingredient_snapshot_supports_flat_catalog_fields():
     assert snapshot.rayon == "Épicerie"
     assert snapshot.group == "Céréales"
     assert snapshot.supplier_uuid is None
+
+
+def test_preparation_constraints_prefer_explicit_contract_and_mark_legacy_fallback():
+    step_uuid = uuid7()
+    constraints = RecipeHttpClient._preparation_constraints({
+        "steps": [
+            {
+                "uuid": str(step_uuid),
+                "name": "Mariner",
+                "rank": 1,
+                "preparation_time": 30,
+                "timing_constraints": [{
+                    "key": "marinade",
+                    "label": "Mettre à mariner",
+                    "kind": "marinating",
+                    "duration_type": "passive",
+                    "duration_minutes": 1440,
+                    "depends_on": [],
+                    "reminder_lead_minutes": 240,
+                    "scales_with_servings": False,
+                }],
+            },
+            {
+                "name": "Cuire",
+                "rank": 2,
+                "cooking_time": 240,
+            },
+        ],
+    })
+
+    assert [(constraint.key, constraint.source) for constraint in constraints] == [
+        ("marinade", "explicit"),
+        ("step:rank-2:cooking_time", "legacy_duration"),
+    ]
+    assert constraints[0].source_step_uuid == step_uuid
+    assert constraints[0].reminder_lead_minutes == 240
+    assert constraints[1].duration_minutes == 240

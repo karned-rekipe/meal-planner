@@ -11,6 +11,7 @@ from adapters.input.fastapi.routers import (
     HouseholdMemberRouter,
     HouseholdScheduleRouter,
     MealPlanRouter,
+    PreparationTaskRouter,
     TenantPreferencesRouter,
 )
 from adapters.output.memory.repository import (
@@ -23,6 +24,7 @@ from adapters.output.http.static_recipe_client import StaticRecipeClient
 from application.services.meal_plan_service import MealPlanService
 from domain.models.enums import VacationPeriodSource
 from domain.models.school_vacation_period import SchoolVacationPeriod
+from domain.models.recipe_snapshot import RecipePreparationConstraintSnapshot, RecipeSnapshot
 from infrastructure.purge_registry import PurgeRegistry
 from tests.units.factories import DEFAULT_DATE_END, DEFAULT_DATE_START, meal_plan_payload
 
@@ -43,6 +45,38 @@ class FakeSchoolVacationCalendarClient:
                 end_date=date(2027, 2, 28),
             )
         ]
+
+
+class BourguignonRecipeClient(StaticRecipeClient):
+    async def get_recipe_snapshot(self, recipe_uuid):
+        return RecipeSnapshot(
+            recipe_uuid=recipe_uuid,
+            title="Bœuf bourguignon",
+            servings_default=4,
+            ingredients=[],
+            snapshot_taken_at=datetime(2027, 1, 1, tzinfo=timezone.utc),
+            recipe_version=7,
+            preparation_constraints=[
+                RecipePreparationConstraintSnapshot(
+                    key="marinade",
+                    label="Mettre le bœuf à mariner",
+                    kind="marinating",
+                    duration_type="passive",
+                    duration_minutes=24 * 60,
+                    reminder_lead_minutes=4 * 60,
+                    source_step_rank=1,
+                ),
+                RecipePreparationConstraintSnapshot(
+                    key="cuisson",
+                    label="Lancer la cuisson",
+                    kind="cooking",
+                    duration_type="passive",
+                    duration_minutes=4 * 60,
+                    depends_on=["marinade"],
+                    source_step_rank=2,
+                ),
+            ],
+        )
 
 
 def _etag(response) -> str:
@@ -71,6 +105,7 @@ def app(service, logger):
     registry = PurgeRegistry()
     registry.register("meal_plans", service.purge)
     fastapi_app.include_router(MealPlanRouter(service, logger).router)
+    fastapi_app.include_router(PreparationTaskRouter(service, logger).router)
     fastapi_app.include_router(TenantPreferencesRouter(service, logger).router)
     fastapi_app.include_router(HouseholdMemberRouter(service, logger).router)
     fastapi_app.include_router(HouseholdScheduleRouter(service, logger).router)
@@ -162,6 +197,86 @@ async def test_create_returns_full_plan(client):
     assert data["data"]["name"] == "Semaine V3"
     assert len(data["data"]["slots"]) == 14
     assert response.headers.get("etag") == 'W/"1"'
+
+
+async def test_preparation_preview_exposes_bourguignon_timeline(client, service):
+    service._recipe_client = BourguignonRecipeClient()
+    recipe_uuid = uuid4()
+
+    response = await client.post(
+        "/v1/preparation-tasks/preview",
+        json={
+            "recipe_uuid": str(recipe_uuid),
+            "slot_date": "2027-01-14",
+            "slot_code": "dinner",
+            "service_time": "20:00",
+            "headcount": 4,
+        },
+    )
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["service_at"] == "2027-01-14T19:00:00Z"
+    assert {
+        (task["source_constraint_key"], task["kind"], task["scheduled_at"])
+        for task in data["tasks"]
+    } == {
+        ("marinade", "reminder", "2027-01-13T11:00:00Z"),
+        ("marinade", "start", "2027-01-13T15:00:00Z"),
+        ("cuisson", "start", "2027-01-14T15:00:00Z"),
+    }
+
+
+async def test_preparation_task_rest_contract_supports_list_update_and_reconcile(client, service):
+    service._recipe_client = BourguignonRecipeClient()
+    recipe_uuid = uuid4()
+    create_response = await client.post(
+        "/v1/meal-plans/",
+        json=_payload(
+            date_start=date(2027, 1, 14),
+            date_end=date(2027, 1, 14),
+        ),
+    )
+    assert create_response.status_code == 201
+    plan_uuid = create_response.json()["data"]["uuid"]
+    patched = await client.patch(
+        f"/v1/meal-plans/{plan_uuid}",
+        json={"operations": [{
+            "op": "add_item",
+            "slot_date": "2027-01-14",
+            "slot_code": "dinner",
+            "item": {
+                "item_type": "recipe",
+                "recipe_uuid": str(recipe_uuid),
+                "headcount": 4,
+            },
+        }]},
+        headers={"If-Match": _etag(create_response)},
+    )
+    assert patched.status_code == 200
+
+    listed = await client.get("/v1/preparation-tasks/?date_from=2027-01-13&date_to=2027-01-14")
+    assert listed.status_code == 200
+    tasks = listed.json()["data"]
+    assert len(tasks) == 3
+    assert {task["plan_version"] for task in tasks} == {2}
+
+    completed = await client.patch(
+        f"/v1/preparation-tasks/{tasks[0]['uuid']}",
+        json={"status": "completed"},
+        headers={"If-Match": 'W/"2"'},
+    )
+    assert completed.status_code == 200
+    assert completed.json()["data"]["status"] == "completed"
+    assert completed.headers["etag"] == 'W/"3"'
+
+    reconciled = await client.post(
+        f"/v1/preparation-tasks/reconcile/{plan_uuid}",
+        headers={"If-Match": 'W/"3"'},
+    )
+    assert reconciled.status_code == 200
+    assert reconciled.headers["etag"] == 'W/"3"'
+    assert any(task["status"] == "completed" for task in reconciled.json()["data"]["preparation_tasks"])
 
 
 async def test_create_uses_household_schedule_headcount(client):
