@@ -4,7 +4,7 @@ import pytest
 from uuid6 import uuid7
 
 from adapters.output.memory.repository import InMemoryTenantPreferencesRepository
-from application.services.meal_plan_service import MealItemInput, MealPlanService, SlotPatchOperation
+from application.services.meal_plan_service import ItemRef, MealItemInput, MealPlanService, SlotPatchOperation
 from domain.models.enums import MealItemType
 from domain.models.meal_item import MealItem
 from domain.models.meal_plan import MealPlan
@@ -350,6 +350,49 @@ async def test_stale_recipe_snapshot_is_exposed_as_warning(repo, logger):
 
     assert read is not None
     assert any(warning.code == "recipe_snapshot_stale" for warning in read.preparation_warnings)
+
+
+async def test_refreshing_modified_recipe_snapshot_recalculates_tasks(repo, logger):
+    original = _bourguignon_snapshot()
+    refreshed = original.model_copy(update={
+        "recipe_version": 8,
+        "snapshot_taken_at": datetime(2027, 1, 2, tzinfo=timezone.utc),
+        "preparation_constraints": [
+            constraint.model_copy(update={"duration_minutes": 5 * 60})
+            if constraint.key == "cuisson"
+            else constraint
+            for constraint in original.preparation_constraints
+        ],
+    })
+
+    class RefreshedRecipeClient:
+        async def get_recipe_snapshot(self, recipe_uuid):
+            assert recipe_uuid == original.recipe_uuid
+            return refreshed
+
+    service = MealPlanService(
+        repo,
+        logger,
+        recipe_client=RefreshedRecipeClient(),
+        tenant_preferences_repository=InMemoryTenantPreferencesRepository(),
+    )
+    plan, item = _plan(original)
+    created = await service.create(plan)
+    before = next(
+        task
+        for task in created.preparation_tasks
+        if task.source_constraint_key == "cuisson" and task.kind.value == "start"
+    )
+
+    updated = await service.refresh_recipe_snapshots(
+        created.uuid,
+        [ItemRef(slot_date=date(2027, 1, 14), slot_code="dinner", item_uuid=item.uuid)],
+        created.version,
+    )
+    after = next(task for task in updated.preparation_tasks if task.uuid == before.uuid)
+
+    assert after.recipe_version == 8
+    assert after.scheduled_at == before.scheduled_at - timedelta(hours=1)
 
 
 async def test_invalid_constraint_graph_warns_without_generating_uncertain_tasks(repo, logger):
