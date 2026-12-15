@@ -86,13 +86,18 @@ class RecipeMCPClient(RecipeClient):
                 "name": search,
                 "meal_planner_eligible": True,
                 "status": "active",
-                "offset": 0,
-                "limit": None,
+                "offset": (page - 1) * page_size,
+                "limit": page_size,
+                "paginated": True,
             },
         )
-        items = [item for item in data or [] if isinstance(item, dict)]
-        offset = (page - 1) * page_size
-        return items[offset : offset + page_size], len(items)
+        if not isinstance(data, dict):
+            raise RuntimeError("Recipe returned an invalid paginated response")
+        raw_items = data.get("items")
+        total = data.get("total")
+        if not isinstance(raw_items, list) or not isinstance(total, int):
+            raise RuntimeError("Recipe returned an invalid paginated response")
+        return [item for item in raw_items if isinstance(item, dict)], total
 
     async def _get_recipe_payload(self, recipe_uuid: UUID) -> dict[str, Any]:
         recipe = await self._call("get_recipe", {"uuid": str(recipe_uuid)})

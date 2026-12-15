@@ -86,7 +86,10 @@ async def test_recipe_client_hydrates_snapshots_and_forwards_caller(monkeypatch)
             assert arguments["meal_planner_eligible"] is True
             assert arguments["status"] == "active"
             assert arguments["name"] == "soupe"
-            return [recipe]
+            assert arguments["offset"] == 0
+            assert arguments["limit"] == 10
+            assert arguments["paginated"] is True
+            return {"items": [recipe], "total": 1, "offset": 0, "limit": 10}
         raise AssertionError(name)
 
     captured: list[dict] = []
@@ -128,6 +131,29 @@ async def test_recipe_client_hydrates_snapshots_and_forwards_caller(monkeypatch)
         }
         for item in captured
     )
+
+
+async def test_recipe_client_requests_a_bounded_second_page(monkeypatch):
+    captured: list[dict] = []
+
+    def responder(name, arguments):
+        assert name == "list_recipes"
+        return {"items": [{"name": "Recette 26"}], "total": 63}
+
+    _install_client(monkeypatch, responder, captured)
+    monkeypatch.setattr(
+        "adapters.output.mcp.recipe_mcp_client.downstream_headers", lambda: {}
+    )
+
+    items, total = await RecipeMCPClient(
+        "http://recipe:8001/mcp"
+    ).list_eligible_recipes(page=2, page_size=25)
+
+    assert items == [{"name": "Recette 26"}]
+    assert total == 63
+    assert captured[0]["arguments"]["offset"] == 25
+    assert captured[0]["arguments"]["limit"] == 25
+    assert captured[0]["arguments"]["paginated"] is True
 
 
 @pytest.mark.parametrize(
