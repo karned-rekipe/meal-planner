@@ -16,6 +16,11 @@ _CONFIG_PATH = Path(__file__).parent.parent.parent.parent / "config"
 _TRUE_VALUES = {"1", "true", "yes", "on"}
 _CLOCK_SKEW_SECONDS = 30
 
+READ_SCOPE = "planning:read"
+WRITE_SCOPE = "planning:write"
+ADMIN_SCOPE = "planning:admin"
+MCP_SCOPES = [READ_SCOPE, WRITE_SCOPE, ADMIN_SCOPE]
+
 
 def _is_auth_disabled() -> bool:
     return os.getenv("REKIPE_AUTH_DISABLED", "").strip().lower() in _TRUE_VALUES
@@ -98,19 +103,25 @@ def build_mcp_auth_provider() -> RemoteAuthProvider | None:
         "REKIPE_MCP_AUTH_JWKS_URI",
         f"{keycloak.url.rstrip('/')}/realms/{keycloak.realm}/protocol/openid-connect/certs",
     )
-    required_role = os.getenv("REKIPE_MCP_AUTH_REQUIRED_ROLE", "rekipe:mcp-access").strip()
+    required_role = os.getenv(
+        "REKIPE_MCP_AUTH_REQUIRED_ROLE", "rekipe:mcp-access"
+    ).strip()
     if not required_role:
         raise RuntimeError("REKIPE_MCP_AUTH_REQUIRED_ROLE ne peut pas être vide")
+    resource_url = f"{public_base_url}/mcp"
 
     verifier = KeycloakJWTVerifier(
         jwks_uri=jwks_uri,
         issuer=issuer_url,
+        audience=resource_url,
         algorithm="RS256",
+        required_scopes=[READ_SCOPE],
         required_role=required_role,
     )
     return RemoteAuthProvider(
         token_verifier=verifier,
         authorization_servers=[AnyHttpUrl(issuer_url)],
         base_url=public_base_url,
+        scopes_supported=MCP_SCOPES,
         resource_name="Rekipe Meal Planner MCP",
     )

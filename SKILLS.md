@@ -69,7 +69,7 @@ Le tool doit apparaître dans la liste exposée par MCP. Voir `../recipe/SKILLS.
     - ajouter le champ au snapshot ou la signature de la méthode ;
     - garder le port indépendant de l'implémentation HTTP.
 
-3. Mettre à jour l'implémentation HTTP `adapters/output/http/`.
+3. Mettre à jour l'implémentation MCP `adapters/output/mcp/`.
 
 4. Mettre à jour le **stub mémoire** utilisé en tests (s'il existe) pour refléter le nouveau contrat.
 

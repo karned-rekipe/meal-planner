@@ -14,7 +14,9 @@ _RECENT_LIMIT = 10
 
 
 class MealPlanResources:
-    def __init__(self, service: MealPlanService, logger: Logger, mcp: fastmcp.FastMCP) -> None:
+    def __init__(
+        self, service: MealPlanService, logger: Logger, mcp: fastmcp.FastMCP
+    ) -> None:
         self._service = service
         self._logger = logger
         self._mcp = mcp
@@ -35,15 +37,27 @@ class MealPlanResources:
             await inject_tenant_uri(ctx)
             items = await service.find_all()
             sample = sorted(items, key=lambda i: i.created_at)[:_SAMPLE_LIMIT]
-            return json.dumps([MealPlanSchema.model_validate(i).model_dump(mode="json") for i in sample])
+            return json.dumps(
+                [
+                    MealPlanSchema.model_validate(i).model_dump(mode="json")
+                    for i in sample
+                ]
+            )
 
         @self._mcp.resource("resource://meal-plans/recent")
         async def recent_meal_plans_resource(ctx: fastmcp.Context) -> str:
             """Last 10 meal_plans by creation date, newest first."""
             await inject_tenant_uri(ctx)
             items = await service.find_all()
-            recent = sorted(items, key=lambda i: i.created_at, reverse=True)[:_RECENT_LIMIT]
-            return json.dumps([MealPlanSchema.model_validate(i).model_dump(mode="json") for i in recent])
+            recent = sorted(items, key=lambda i: i.created_at, reverse=True)[
+                :_RECENT_LIMIT
+            ]
+            return json.dumps(
+                [
+                    MealPlanSchema.model_validate(i).model_dump(mode="json")
+                    for i in recent
+                ]
+            )
 
         @self._mcp.resource("resource://meal-plan/{uuid}")
         async def get_meal_plan_resource(uuid: str, ctx: fastmcp.Context) -> str:
@@ -53,4 +67,6 @@ class MealPlanResources:
             if result is None:
                 logger.warning("⚠️ MealPlan not found via MCP resource", uuid=uuid)
                 return json.dumps(None)
-            return json.dumps(MealPlanSchema.model_validate(result).model_dump(mode="json"))
+            return json.dumps(
+                MealPlanSchema.model_validate(result).model_dump(mode="json")
+            )

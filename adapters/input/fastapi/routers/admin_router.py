@@ -29,4 +29,3 @@ class AdminRouter:
         """
         results = await self._registry.purge_all()
         return {"purged": results, "total": sum(results.values())}
-

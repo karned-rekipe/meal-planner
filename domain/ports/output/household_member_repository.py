@@ -15,6 +15,12 @@ class HouseholdMemberRepository(Repository[HouseholdMember]):
         pass
 
     @abstractmethod
+    async def find_by_membership_id(
+        self, membership_id: UUID
+    ) -> HouseholdMember | None:
+        pass
+
+    @abstractmethod
     async def save(self, member: HouseholdMember) -> HouseholdMember:
         pass
 

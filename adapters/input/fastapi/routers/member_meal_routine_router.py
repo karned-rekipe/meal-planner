@@ -16,7 +16,10 @@ from adapters.input.schemas.member_meal_routine_schema import (
     MemberRoutinePreviewSchema,
 )
 from application.services.meal_plan_service import MealPlanService
-from arclith.adapters.input.schemas.response_wrapper import ApiResponse, success_response
+from arclith.adapters.input.schemas.response_wrapper import (
+    ApiResponse,
+    success_response,
+)
 from arclith.domain.ports.logger import Logger
 from domain.exceptions import (
     HouseholdMemberNotFound,
@@ -115,10 +118,12 @@ class MemberMealRoutineRouter:
         routines = await self._service.list_member_meal_routines(
             self._to_uuid6(member_id) if member_id is not None else None,
         )
-        return success_response([
-            MemberMealRoutineSchema.model_validate(routine, from_attributes=True)
-            for routine in routines
-        ])
+        return success_response(
+            [
+                MemberMealRoutineSchema.model_validate(routine, from_attributes=True)
+                for routine in routines
+            ]
+        )
 
     async def create_member_meal_routine(
         self,
@@ -126,11 +131,15 @@ class MemberMealRoutineRouter:
         response: Response,
     ) -> ApiResponse[MemberMealRoutineSchema]:
         try:
-            routine = await self._service.create_member_meal_routine(payload.to_domain())
+            routine = await self._service.create_member_meal_routine(
+                payload.to_domain()
+            )
         except self._domain_errors() as exc:
             raise self._to_http_exception(exc) from exc
         response.headers["ETag"] = MealPlanRouter._etag(routine.version)
-        return success_response(MemberMealRoutineSchema.model_validate(routine, from_attributes=True))
+        return success_response(
+            MemberMealRoutineSchema.model_validate(routine, from_attributes=True)
+        )
 
     async def get_member_meal_routine(
         self,
@@ -142,7 +151,9 @@ class MemberMealRoutineRouter:
         except MemberMealRoutineNotFound as exc:
             raise self._to_http_exception(exc) from exc
         response.headers["ETag"] = MealPlanRouter._etag(routine.version)
-        return success_response(MemberMealRoutineSchema.model_validate(routine, from_attributes=True))
+        return success_response(
+            MemberMealRoutineSchema.model_validate(routine, from_attributes=True)
+        )
 
     async def update_member_meal_routine(
         self,
@@ -161,7 +172,9 @@ class MemberMealRoutineRouter:
         except self._domain_errors() as exc:
             raise self._to_http_exception(exc) from exc
         response.headers["ETag"] = MealPlanRouter._etag(routine.version)
-        return success_response(MemberMealRoutineSchema.model_validate(routine, from_attributes=True))
+        return success_response(
+            MemberMealRoutineSchema.model_validate(routine, from_attributes=True)
+        )
 
     async def delete_member_meal_routine(
         self,
@@ -170,7 +183,9 @@ class MemberMealRoutineRouter:
     ) -> None:
         expected_version = MealPlanRouter._parse_if_match(if_match)
         try:
-            await self._service.delete_member_meal_routine(self._to_uuid6(uuid), expected_version)
+            await self._service.delete_member_meal_routine(
+                self._to_uuid6(uuid), expected_version
+            )
         except (MemberMealRoutineNotFound, VersionConflict) as exc:
             raise self._to_http_exception(exc) from exc
 
@@ -194,8 +209,12 @@ class MemberMealRoutineRouter:
         response.headers["ETag"] = MealPlanRouter._etag(routine.version)
         return success_response(
             MemberRoutineExceptionResultSchema(
-                routine=MemberMealRoutineSchema.model_validate(routine, from_attributes=True),
-                exception=MemberRoutineOccurrenceExceptionSchema.model_validate(exception, from_attributes=True),
+                routine=MemberMealRoutineSchema.model_validate(
+                    routine, from_attributes=True
+                ),
+                exception=MemberRoutineOccurrenceExceptionSchema.model_validate(
+                    exception, from_attributes=True
+                ),
             ),
         )
 
@@ -216,7 +235,9 @@ class MemberMealRoutineRouter:
         except (MemberMealRoutineNotFound, VersionConflict) as exc:
             raise self._to_http_exception(exc) from exc
         response.headers["ETag"] = MealPlanRouter._etag(routine.version)
-        return success_response(MemberMealRoutineSchema.model_validate(routine, from_attributes=True))
+        return success_response(
+            MemberMealRoutineSchema.model_validate(routine, from_attributes=True)
+        )
 
     async def refresh_member_meal_routine_source(
         self,
@@ -233,7 +254,9 @@ class MemberMealRoutineRouter:
         except self._domain_errors() as exc:
             raise self._to_http_exception(exc) from exc
         response.headers["ETag"] = MealPlanRouter._etag(routine.version)
-        return success_response(MemberMealRoutineSchema.model_validate(routine, from_attributes=True))
+        return success_response(
+            MemberMealRoutineSchema.model_validate(routine, from_attributes=True)
+        )
 
     async def preview_member_meal_routine(
         self,
@@ -269,6 +292,14 @@ class MemberMealRoutineRouter:
             return HTTPException(status_code=404, detail=str(exc))
         if isinstance(exc, VersionConflict):
             return HTTPException(status_code=412, detail=str(exc))
-        if isinstance(exc, (IngredientNotFound, InvalidMealPlanOperation, RecipeNotEligible, RecipeNotFound)):
+        if isinstance(
+            exc,
+            (
+                IngredientNotFound,
+                InvalidMealPlanOperation,
+                RecipeNotEligible,
+                RecipeNotFound,
+            ),
+        ):
             return HTTPException(status_code=422, detail=str(exc))
         return HTTPException(status_code=500, detail="Unexpected member routine error")

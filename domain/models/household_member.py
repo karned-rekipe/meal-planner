@@ -1,4 +1,5 @@
 from pydantic import Field, field_validator
+from uuid import UUID
 
 from arclith.domain.models.entity import Entity
 from domain.models.enums import Gender, MemberType
@@ -11,6 +12,7 @@ class HouseholdMember(Entity):
     birth_year: int | None = Field(None, ge=1900, le=2100)
     avatar_data: str | None = None
     color: str = Field(..., pattern=r"^#[0-9A-Fa-f]{6}$")
+    membership_id: UUID | None = None
 
     @field_validator("name", mode="before")
     @classmethod

@@ -19,7 +19,7 @@ Pour le contexte global du projet et les conventions transverses, voir `../AGENT
 
 La planification active fonctionne uniquement avec des **personnes nommées**. Chaque règle de présence doit contenir au moins un `member_id` connu. Le mode numérique historique `headcount` peut encore être lu en stockage pour assurer la compatibilité, mais il ne fait plus partie du contrat REST/MCP public.
 
-Le service **consomme** `recipe/` via HTTP (adapter `adapters/output/http`) pour récupérer les recettes éligibles (filtre `meal_planner_eligible=true`). Il **expose** ses entités via REST + MCP au frontend `gwel` et à l'agent `meal-planner-agent`.
+Le service **consomme** `recipe/` via MCP (adapter `adapters/output/mcp`) pour récupérer les recettes éligibles (filtre `meal_planner_eligible=true`). Il **expose** ses entités via REST + MCP au frontend `gwel` et à l'agent `meal-planner-agent`.
 
 ## 2. Stack et ports
 
@@ -94,7 +94,7 @@ main.py                                # Entry point unique (MODE env var)
 
 - Architecture hexagonale stricte. `domain/` ne dépend que de `arclith` + `pydantic`.
 - MongoDB est le seul adaptateur de production.
-- Les recettes ne sont **jamais dupliquées en base**. Le meal-planner lit `recipe/` via HTTP au moment du choix, puis fige un **snapshot léger** (UUID + champs nécessaires) dans le `MealItem`.
+- Les recettes ne sont **jamais dupliquées en base**. Le meal-planner lit `recipe/` via MCP au moment du choix, puis fige un **snapshot léger** (UUID + champs nécessaires) dans le `MealItem`.
 - Filtrer les recettes côté `recipe/` avec `meal_planner_eligible=true` pour exclure les drafts.
 
 ### Règles spécifiques à ce repo
@@ -144,7 +144,7 @@ Le meal-planner doit recevoir une réponse `200` avec des recettes non-draft.
 3. `domain/models/meal_slot.py` + `meal_item.py` — composition d'un plan.
 4. `domain/models/recipe_snapshot.py` — comprendre la stratégie snapshot.
 5. `domain/ports/output/recipe_client.py` — contrat avec `recipe/`.
-6. `adapters/output/http/` — implémentation du client HTTP vers `recipe/`.
+6. `adapters/output/mcp/` — implémentation du client MCP vers `recipe/`.
 7. `application/services/` — services métier.
 8. `adapters/input/fastapi/register.py` + `adapters/input/fastmcp/register.py` — câblages.
 9. `infrastructure/container.py` — DI globale.

@@ -44,22 +44,92 @@ class MealPlanRouter:
     def __init__(self, service: MealPlanService, logger: Logger) -> None:
         self._service = service
         self._logger = logger
-        self.router = APIRouter(prefix="/v1/meal-plans", tags=["meal-plans"], dependencies=[Depends(inject_tenant_uri)])
+        self.router = APIRouter(
+            prefix="/v1/meal-plans",
+            tags=["meal-plans"],
+            dependencies=[Depends(inject_tenant_uri)],
+        )
         self._register_routes()
 
     def _register_routes(self) -> None:
-        self.router.add_api_route("/", self.create_meal_plan, methods=["POST"], response_model=ApiResponse[MealPlanSchema], status_code=201)
-        self.router.add_api_route("/", self.list_meal_plans, methods=["GET"], response_model=PaginatedResponse[MealPlanSummarySchema], status_code=200)
-        self.router.add_api_route("/calendar", self.get_calendar, methods=["GET"], response_model=ApiResponse[MealPlanSchema], status_code=200)
-        self.router.add_api_route("/calendar", self.patch_calendar, methods=["PATCH"], response_model=ApiResponse[MealPlanSchema], status_code=200)
-        self.router.add_api_route("/calendar/shopping-projection", self.calendar_shopping_projection, methods=["GET"], status_code=200)
-        self.router.add_api_route("/{uuid}", self.get_meal_plan, methods=["GET"], response_model=ApiResponse[MealPlanSchema], status_code=200)
-        self.router.add_api_route("/{uuid}", self.update_meal_plan, methods=["PUT"], response_model=ApiResponse[MealPlanSchema], status_code=200)
-        self.router.add_api_route("/{uuid}", self.patch_meal_plan, methods=["PATCH"], response_model=ApiResponse[MealPlanSchema], status_code=200)
-        self.router.add_api_route("/{uuid}", self.delete_meal_plan, methods=["DELETE"], status_code=204)
-        self.router.add_api_route("/{uuid}/transitions", self.transition_meal_plan, methods=["POST"], response_model=ApiResponse[MealPlanSchema], status_code=200)
-        self.router.add_api_route("/{uuid}/refresh-snapshots", self.refresh_snapshots, methods=["POST"], response_model=ApiResponse[MealPlanSchema], status_code=200)
-        self.router.add_api_route("/{uuid}/shopping-projection", self.shopping_projection, methods=["GET"], status_code=200)
+        self.router.add_api_route(
+            "/",
+            self.create_meal_plan,
+            methods=["POST"],
+            response_model=ApiResponse[MealPlanSchema],
+            status_code=201,
+        )
+        self.router.add_api_route(
+            "/",
+            self.list_meal_plans,
+            methods=["GET"],
+            response_model=PaginatedResponse[MealPlanSummarySchema],
+            status_code=200,
+        )
+        self.router.add_api_route(
+            "/calendar",
+            self.get_calendar,
+            methods=["GET"],
+            response_model=ApiResponse[MealPlanSchema],
+            status_code=200,
+        )
+        self.router.add_api_route(
+            "/calendar",
+            self.patch_calendar,
+            methods=["PATCH"],
+            response_model=ApiResponse[MealPlanSchema],
+            status_code=200,
+        )
+        self.router.add_api_route(
+            "/calendar/shopping-projection",
+            self.calendar_shopping_projection,
+            methods=["GET"],
+            status_code=200,
+        )
+        self.router.add_api_route(
+            "/{uuid}",
+            self.get_meal_plan,
+            methods=["GET"],
+            response_model=ApiResponse[MealPlanSchema],
+            status_code=200,
+        )
+        self.router.add_api_route(
+            "/{uuid}",
+            self.update_meal_plan,
+            methods=["PUT"],
+            response_model=ApiResponse[MealPlanSchema],
+            status_code=200,
+        )
+        self.router.add_api_route(
+            "/{uuid}",
+            self.patch_meal_plan,
+            methods=["PATCH"],
+            response_model=ApiResponse[MealPlanSchema],
+            status_code=200,
+        )
+        self.router.add_api_route(
+            "/{uuid}", self.delete_meal_plan, methods=["DELETE"], status_code=204
+        )
+        self.router.add_api_route(
+            "/{uuid}/transitions",
+            self.transition_meal_plan,
+            methods=["POST"],
+            response_model=ApiResponse[MealPlanSchema],
+            status_code=200,
+        )
+        self.router.add_api_route(
+            "/{uuid}/refresh-snapshots",
+            self.refresh_snapshots,
+            methods=["POST"],
+            response_model=ApiResponse[MealPlanSchema],
+            status_code=200,
+        )
+        self.router.add_api_route(
+            "/{uuid}/shopping-projection",
+            self.shopping_projection,
+            methods=["GET"],
+            status_code=200,
+        )
 
     @staticmethod
     def _to_uuid6(uuid: StdUUID) -> UUID:
@@ -74,8 +144,17 @@ class MealPlanRouter:
         idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
     ) -> ApiResponse[MealPlanSchema]:
         try:
-            result = await self._service.create(meal_plan_create_payload_to_domain(payload), idempotency_key=idempotency_key)
-        except (OverlapWithConfirmedPlan, RecipeNotFound, RecipeNotEligible, IngredientNotFound, InvalidMealPlanOperation) as exc:
+            result = await self._service.create(
+                meal_plan_create_payload_to_domain(payload),
+                idempotency_key=idempotency_key,
+            )
+        except (
+            OverlapWithConfirmedPlan,
+            RecipeNotFound,
+            RecipeNotEligible,
+            IngredientNotFound,
+            InvalidMealPlanOperation,
+        ) as exc:
             raise self._to_http_exception(exc) from exc
         location = f"{request.url.path.rstrip('/')}/{result.uuid}"
         response.headers["Location"] = location
@@ -169,7 +248,13 @@ class MealPlanRouter:
                 date_start=parsed_date_from,
                 date_end=parsed_date_to,
             )
-        except (VersionConflict, InvalidMealPlanOperation, RecipeNotFound, RecipeNotEligible, IngredientNotFound) as exc:
+        except (
+            VersionConflict,
+            InvalidMealPlanOperation,
+            RecipeNotFound,
+            RecipeNotEligible,
+            IngredientNotFound,
+        ) as exc:
             raise self._to_http_exception(exc) from exc
         response.headers["ETag"] = self._etag(result.version)
         return success_response(
@@ -195,7 +280,14 @@ class MealPlanRouter:
                 meal_plan_update_payload_to_domain(existing, payload),
                 expected_version,
             )
-        except (VersionConflict, OverlapWithConfirmedPlan, InvalidMealPlanOperation, RecipeNotFound, RecipeNotEligible, IngredientNotFound) as exc:
+        except (
+            VersionConflict,
+            OverlapWithConfirmedPlan,
+            InvalidMealPlanOperation,
+            RecipeNotFound,
+            RecipeNotEligible,
+            IngredientNotFound,
+        ) as exc:
             raise self._to_http_exception(exc) from exc
         response.headers["ETag"] = self._etag(result.version)
         return success_response(
@@ -218,7 +310,14 @@ class MealPlanRouter:
                 [operation.to_service_operation() for operation in payload.operations],
                 expected_version,
             )
-        except (MealPlanNotFound, VersionConflict, InvalidMealPlanOperation, RecipeNotFound, RecipeNotEligible, IngredientNotFound) as exc:
+        except (
+            MealPlanNotFound,
+            VersionConflict,
+            InvalidMealPlanOperation,
+            RecipeNotFound,
+            RecipeNotEligible,
+            IngredientNotFound,
+        ) as exc:
             raise self._to_http_exception(exc) from exc
         response.headers["ETag"] = self._etag(result.version)
         return success_response(
@@ -236,8 +335,15 @@ class MealPlanRouter:
     ) -> ApiResponse[MealPlanSchema]:
         expected_version = self._parse_if_match(if_match)
         try:
-            result = await self._service.transition_status(self._to_uuid6(uuid), payload.target_status, expected_version)
-        except (MealPlanNotFound, VersionConflict, InvalidStatusTransition, OverlapWithConfirmedPlan) as exc:
+            result = await self._service.transition_status(
+                self._to_uuid6(uuid), payload.target_status, expected_version
+            )
+        except (
+            MealPlanNotFound,
+            VersionConflict,
+            InvalidStatusTransition,
+            OverlapWithConfirmedPlan,
+        ) as exc:
             raise self._to_http_exception(exc) from exc
         response.headers["ETag"] = self._etag(result.version)
         return success_response(
@@ -252,7 +358,9 @@ class MealPlanRouter:
     ) -> None:
         expected_version = self._parse_if_match(if_match)
         try:
-            await self._service.delete_with_expected(self._to_uuid6(uuid), expected_version)
+            await self._service.delete_with_expected(
+                self._to_uuid6(uuid), expected_version
+            )
         except (MealPlanNotFound, VersionConflict, InvalidMealPlanOperation) as exc:
             raise self._to_http_exception(exc) from exc
 
@@ -266,8 +374,16 @@ class MealPlanRouter:
     ) -> ApiResponse[MealPlanSchema]:
         expected_version = self._parse_if_match(if_match)
         try:
-            result = await self._service.refresh_recipe_snapshots(self._to_uuid6(uuid), payload.items, expected_version)
-        except (MealPlanNotFound, VersionConflict, InvalidMealPlanOperation, RecipeNotFound, RecipeNotEligible) as exc:
+            result = await self._service.refresh_recipe_snapshots(
+                self._to_uuid6(uuid), payload.items, expected_version
+            )
+        except (
+            MealPlanNotFound,
+            VersionConflict,
+            InvalidMealPlanOperation,
+            RecipeNotFound,
+            RecipeNotEligible,
+        ) as exc:
             raise self._to_http_exception(exc) from exc
         response.headers["ETag"] = self._etag(result.version)
         return success_response(
@@ -277,7 +393,9 @@ class MealPlanRouter:
 
     async def shopping_projection(self, uuid: StdUUID) -> dict:
         try:
-            projection = await self._service.build_shopping_projection(self._to_uuid6(uuid))
+            projection = await self._service.build_shopping_projection(
+                self._to_uuid6(uuid)
+            )
         except MealPlanNotFound as exc:
             raise HTTPException(status_code=404, detail="MealPlan not found") from exc
         return {"data": projection}
@@ -290,7 +408,9 @@ class MealPlanRouter:
         parsed_date_from = self._parse_optional_date(date_from, "date_from")
         parsed_date_to = self._parse_optional_date(date_to, "date_to")
         try:
-            projection = await self._service.build_calendar_shopping_projection(parsed_date_from, parsed_date_to)
+            projection = await self._service.build_calendar_shopping_projection(
+                parsed_date_from, parsed_date_to
+            )
         except InvalidMealPlanOperation as exc:
             raise self._to_http_exception(exc) from exc
         return {"data": projection}
@@ -329,7 +449,9 @@ class MealPlanRouter:
 
             return date.fromisoformat(value)
         except ValueError as exc:
-            raise HTTPException(status_code=422, detail=f"{field_name} must be an ISO date") from exc
+            raise HTTPException(
+                status_code=422, detail=f"{field_name} must be an ISO date"
+            ) from exc
 
     @staticmethod
     def _to_http_exception(exc: Exception) -> HTTPException:
@@ -338,7 +460,22 @@ class MealPlanRouter:
         if isinstance(exc, VersionConflict):
             return HTTPException(status_code=412, detail=str(exc))
         if isinstance(exc, OverlapWithConfirmedPlan):
-            return HTTPException(status_code=422, detail={"message": str(exc), "conflicts": [str(item) for item in exc.conflicts]})
-        if isinstance(exc, (InvalidStatusTransition, InvalidMealPlanOperation, RecipeNotFound, RecipeNotEligible, IngredientNotFound)):
+            return HTTPException(
+                status_code=422,
+                detail={
+                    "message": str(exc),
+                    "conflicts": [str(item) for item in exc.conflicts],
+                },
+            )
+        if isinstance(
+            exc,
+            (
+                InvalidStatusTransition,
+                InvalidMealPlanOperation,
+                RecipeNotFound,
+                RecipeNotEligible,
+                IngredientNotFound,
+            ),
+        ):
             return HTTPException(status_code=422, detail=str(exc))
         return HTTPException(status_code=500, detail="Unexpected meal-planner error")

@@ -51,6 +51,10 @@ class HouseholdMemberNotFound(MealPlannerError):
     """Raised when a household member cannot be found."""
 
 
+class HouseholdMembershipAlreadyLinked(MealPlannerError):
+    """Raised when a tenant membership is already linked to another person."""
+
+
 class MemberMealRoutineNotFound(MealPlannerError):
     """Raised when a member meal routine cannot be found."""
 

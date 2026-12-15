@@ -22,7 +22,10 @@ def service(repo, logger):
 
 @pytest.fixture
 async def client(service, logger, mcp_app):
-    with patch("adapters.input.fastmcp.resources.meal_plan_resources.inject_tenant_uri", new=AsyncMock()):
+    with patch(
+        "adapters.input.fastmcp.resources.meal_plan_resources.inject_tenant_uri",
+        new=AsyncMock(),
+    ):
         MealPlanResources(service, logger, mcp_app)
         async with fastmcp.Client(mcp_app) as c:
             yield c
@@ -33,6 +36,7 @@ def _json(result: list) -> list | dict | None:
 
 
 # --- resource://meal-plans/sample ---
+
 
 async def test_sample_empty(client):
     result = await client.read_resource("resource://meal-plans/sample")
@@ -58,6 +62,7 @@ async def test_sample_is_oldest_first(client, service):
 
 # --- resource://meal-plans/recent ---
 
+
 async def test_recent_empty(client):
     result = await client.read_resource("resource://meal-plans/recent")
     assert _json(result) == []
@@ -82,6 +87,7 @@ async def test_recent_is_newest_first(client, service):
 
 # --- resource://meal-plan/{uuid} ---
 
+
 async def test_get_resource_found(client, service):
     item = await service.create(meal_plan(name="Sel"))
     result = await client.read_resource(f"resource://meal-plan/{item.uuid}")
@@ -91,5 +97,7 @@ async def test_get_resource_found(client, service):
 
 
 async def test_get_resource_not_found_returns_null(client):
-    result = await client.read_resource("resource://meal-plan/01951234-5678-7abc-def0-000000000000")
+    result = await client.read_resource(
+        "resource://meal-plan/01951234-5678-7abc-def0-000000000000"
+    )
     assert _json(result) is None

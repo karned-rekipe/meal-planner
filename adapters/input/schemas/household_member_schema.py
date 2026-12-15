@@ -1,4 +1,5 @@
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from uuid import UUID
 
 from arclith.adapters.input.schemas.base_schema import BaseSchema
 from domain.models.enums import Gender, MemberType
@@ -35,6 +36,13 @@ class HouseholdMemberAvatarPayload(BaseModel):
     avatar_data: str = Field(..., min_length=1, max_length=MAX_AVATAR_DATA_URI_LENGTH)
 
 
+class HouseholdMembershipLinkPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    membership_id: UUID | None
+    grant: str | None = Field(default=None, min_length=1, max_length=4096)
+
+
 class HouseholdMemberSchema(BaseSchema):
     name: str
     member_type: MemberType
@@ -42,3 +50,4 @@ class HouseholdMemberSchema(BaseSchema):
     birth_year: int | None
     avatar_data: str | None
     color: str
+    membership_id: UUID | None
