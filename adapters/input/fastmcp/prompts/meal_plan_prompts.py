@@ -8,7 +8,9 @@ _EXPLORE_PREVIEW_LIMIT = 20
 
 
 class MealPlanPrompts:
-    def __init__(self, service: MealPlanService, logger: Logger, mcp: fastmcp.FastMCP) -> None:
+    def __init__(
+        self, service: MealPlanService, logger: Logger, mcp: fastmcp.FastMCP
+    ) -> None:
         self._service = service
         self._logger = logger
         self._mcp = mcp

@@ -12,6 +12,7 @@ from uuid6 import UUID as UUID7
 from arclith import BaseService, Logger
 from domain.exceptions import (
     HouseholdMemberNotFound,
+    HouseholdMembershipAlreadyLinked,
     IngredientNotFound,
     InvalidMealPlanOperation,
     InvalidStatusTransition,
@@ -60,14 +61,24 @@ from domain.models.recipe_preparation import RecipePreparationProgress
 from domain.models.recipe_snapshot import RecipeSnapshot
 from domain.models.school_vacation_period import SchoolVacationPeriod
 from domain.models.tenant_preferences import MealSlotDefinition, TenantPreferences
-from domain.ports.output.household_schedule_repository import HouseholdScheduleRepository
+from domain.ports.output.household_schedule_repository import (
+    HouseholdScheduleRepository,
+)
 from domain.ports.output.household_member_repository import HouseholdMemberRepository
 from domain.ports.output.meal_plan_repository import MealPlanRepository
-from domain.ports.output.member_meal_routine_repository import MemberMealRoutineRepository
+from domain.ports.output.member_meal_routine_repository import (
+    MemberMealRoutineRepository,
+)
 from domain.ports.output.recipe_client import RecipeClient
-from domain.ports.output.school_vacation_calendar_client import SchoolVacationCalendarClient
-from domain.ports.output.school_vacation_period_repository import SchoolVacationPeriodRepository
-from domain.ports.output.tenant_preferences_repository import TenantPreferencesRepository
+from domain.ports.output.school_vacation_calendar_client import (
+    SchoolVacationCalendarClient,
+)
+from domain.ports.output.school_vacation_period_repository import (
+    SchoolVacationPeriodRepository,
+)
+from domain.ports.output.tenant_preferences_repository import (
+    TenantPreferencesRepository,
+)
 
 PERPETUAL_CALENDAR_KIND = "perpetual_calendar"
 PERPETUAL_CALENDAR_NAME = "Planning perpétuel"
@@ -94,7 +105,9 @@ def _repository_uuid(value: UUID) -> UUID7:
 def _unit_token(value: str) -> str:
     """Return a comparison token while retaining the original unit for unknown values."""
     decomposed = unicodedata.normalize("NFD", value.strip().casefold())
-    without_accents = "".join(char for char in decomposed if not unicodedata.combining(char))
+    without_accents = "".join(
+        char for char in decomposed if not unicodedata.combining(char)
+    )
     return "".join(char for char in without_accents if char.isalnum())
 
 
@@ -222,7 +235,9 @@ class MealPlanService(BaseService[MealPlan]):
         self._max_calendar_days = max_calendar_days
         self._idempotency_cache: dict[str, MealPlan] = {}
 
-    async def create(self, entity: MealPlan, idempotency_key: str | None = None) -> MealPlan:
+    async def create(
+        self, entity: MealPlan, idempotency_key: str | None = None
+    ) -> MealPlan:
         if idempotency_key and idempotency_key in self._idempotency_cache:
             return self._idempotency_cache[idempotency_key]
         completed = await self._complete_plan_slots(entity)
@@ -241,12 +256,16 @@ class MealPlanService(BaseService[MealPlan]):
             return None
         plan = await self._apply_household_schedule(plan)
         plan = await self._apply_member_routines(plan)
-        return self._with_snapshot_stale_warnings(await self._enrich_recipe_status(plan))
+        return self._with_snapshot_stale_warnings(
+            await self._enrich_recipe_status(plan)
+        )
 
     async def update(self, entity: MealPlan) -> MealPlan:
         return await self.update_with_expected(entity.uuid, entity, entity.version)
 
-    async def update_with_expected(self, uuid: UUID, payload: MealPlan, expected_version: int) -> MealPlan:
+    async def update_with_expected(
+        self, uuid: UUID, payload: MealPlan, expected_version: int
+    ) -> MealPlan:
         existing = await self._get_existing(uuid)
         self._assert_version(existing, expected_version)
         plan = payload.model_copy(
@@ -262,7 +281,9 @@ class MealPlanService(BaseService[MealPlan]):
         plan = await self._prepare_for_save(completed)
         plan = await self._reconcile_preparation_plan(plan)
         if plan.status == MealPlanStatus.CONFIRMED:
-            await self._assert_no_confirmed_overlap(plan.date_start, plan.date_end, exclude_uuid=plan.uuid)
+            await self._assert_no_confirmed_overlap(
+                plan.date_start, plan.date_end, exclude_uuid=plan.uuid
+            )
         updated = plan.model_copy(
             update={
                 "version": existing.version + 1,
@@ -285,12 +306,18 @@ class MealPlanService(BaseService[MealPlan]):
         for operation in operations:
             if operation.op in SLOT_CREATING_OPERATIONS:
                 self._assert_slot_date_inside_plan(existing, operation.slot_date)
-                slot_index = self._find_slot_index_or_none(slots, operation.slot_date, operation.slot_code)
+                slot_index = self._find_slot_index_or_none(
+                    slots, operation.slot_date, operation.slot_code
+                )
                 if slot_index is None:
                     self._assert_global_slot_code(operation.slot_code, slot_codes)
-                    slot_index = self._append_slot(slots, operation.slot_date, operation.slot_code)
+                    slot_index = self._append_slot(
+                        slots, operation.slot_date, operation.slot_code
+                    )
             else:
-                slot_index = self._find_slot_index(slots, operation.slot_date, operation.slot_code)
+                slot_index = self._find_slot_index(
+                    slots, operation.slot_date, operation.slot_code
+                )
             slots = await self._apply_slot_operation(slots, slot_index, operation)
 
         updated = existing.model_copy(
@@ -319,9 +346,13 @@ class MealPlanService(BaseService[MealPlan]):
             MealPlanStatus.ABANDONED: set(),
         }
         if target_status not in allowed[existing.status]:
-            raise InvalidStatusTransition(f"{existing.status.value} -> {target_status.value} is not allowed")
+            raise InvalidStatusTransition(
+                f"{existing.status.value} -> {target_status.value} is not allowed"
+            )
         if target_status == MealPlanStatus.CONFIRMED:
-            await self._assert_no_confirmed_overlap(existing.date_start, existing.date_end, exclude_uuid=existing.uuid)
+            await self._assert_no_confirmed_overlap(
+                existing.date_start, existing.date_end, exclude_uuid=existing.uuid
+            )
         updated = existing.model_copy(
             update={
                 "status": target_status,
@@ -336,7 +367,9 @@ class MealPlanService(BaseService[MealPlan]):
         existing = await self._get_existing(uuid)
         self._assert_version(existing, expected_version)
         if existing.status not in (MealPlanStatus.DRAFT, MealPlanStatus.ABANDONED):
-            raise InvalidMealPlanOperation("Only draft or abandoned meal plans can be deleted")
+            raise InvalidMealPlanOperation(
+                "Only draft or abandoned meal plans can be deleted"
+            )
         await self._meal_plan_repo.delete(_repository_uuid(uuid))
 
     async def delete(self, uuid: UUID, deleted_by: str | None = None) -> None:
@@ -358,9 +391,21 @@ class MealPlanService(BaseService[MealPlan]):
             slot = slots[slot_index]
             new_items: list[MealItem] = []
             for item in slot.items:
-                if item.uuid == ref.item_uuid and item.item_type == MealItemType.RECIPE and item.recipe_uuid is not None:
+                if (
+                    item.uuid == ref.item_uuid
+                    and item.item_type == MealItemType.RECIPE
+                    and item.recipe_uuid is not None
+                ):
                     snapshot = await self._get_recipe_snapshot(item.recipe_uuid)
-                    new_items.append(item.model_copy(update={"recipe_snapshot": snapshot, "recipe_status": None, "recipe_modified": False}))
+                    new_items.append(
+                        item.model_copy(
+                            update={
+                                "recipe_snapshot": snapshot,
+                                "recipe_status": None,
+                                "recipe_modified": False,
+                            }
+                        )
+                    )
                 else:
                     new_items.append(item)
             slots[slot_index] = slot.model_copy(update={"items": new_items})
@@ -395,7 +440,9 @@ class MealPlanService(BaseService[MealPlan]):
         return await self._meal_plan_repo.find_by_name(name)
 
     async def find_recent_recipe_uuids(self, days: int = 30) -> set[UUID]:
-        return await self._meal_plan_repo.find_recent_recipe_uuids(date.today() - timedelta(days=days))
+        return await self._meal_plan_repo.find_recent_recipe_uuids(
+            date.today() - timedelta(days=days)
+        )
 
     async def get_calendar(
         self,
@@ -433,12 +480,18 @@ class MealPlanService(BaseService[MealPlan]):
         slots = [slot.model_copy(deep=True) for slot in existing.slots]
         for operation in operations:
             if operation.op in SLOT_CREATING_OPERATIONS:
-                slot_index = self._find_slot_index_or_none(slots, operation.slot_date, operation.slot_code)
+                slot_index = self._find_slot_index_or_none(
+                    slots, operation.slot_date, operation.slot_code
+                )
                 if slot_index is None:
                     self._assert_global_slot_code(operation.slot_code, slot_codes)
-                    slot_index = self._append_slot(slots, operation.slot_date, operation.slot_code)
+                    slot_index = self._append_slot(
+                        slots, operation.slot_date, operation.slot_code
+                    )
             else:
-                slot_index = self._find_slot_index(slots, operation.slot_date, operation.slot_code)
+                slot_index = self._find_slot_index(
+                    slots, operation.slot_date, operation.slot_code
+                )
             slots = await self._apply_slot_operation(slots, slot_index, operation)
 
         persisted_slots = self._persistable_calendar_slots(slots)
@@ -502,10 +555,14 @@ class MealPlanService(BaseService[MealPlan]):
         service_time: time | None = None,
     ) -> tuple[datetime, list[PreparationTask], list[PreparationPlanningWarning]]:
         snapshot = await self._get_recipe_snapshot(recipe_uuid)
-        plan_uuid = UUID7(str(uuid5(
-            NAMESPACE_URL,
-            f"preparation-preview:{recipe_uuid}:{slot_date.isoformat()}:{slot_code}:{service_time}:{headcount}",
-        )))
+        plan_uuid = UUID7(
+            str(
+                uuid5(
+                    NAMESPACE_URL,
+                    f"preparation-preview:{recipe_uuid}:{slot_date.isoformat()}:{slot_code}:{service_time}:{headcount}",
+                )
+            )
+        )
         item = MealItem(
             uuid=uuid5(NAMESPACE_URL, f"preparation-preview-item:{plan_uuid}"),
             position=0,
@@ -520,13 +577,26 @@ class MealPlanService(BaseService[MealPlan]):
             name="Aperçu des préparations",
             date_start=slot_date,
             date_end=slot_date,
-            slots=[MealSlot(date=slot_date, slot_code=slot_code, headcount=headcount, items=[item])],
+            slots=[
+                MealSlot(
+                    date=slot_date,
+                    slot_code=slot_code,
+                    headcount=headcount,
+                    items=[item],
+                )
+            ],
         )
         reconciled = await self._reconcile_preparation_plan(preview)
         reconciled_item = reconciled.slots[0].items[0]
         if reconciled_item.service_at is None:
-            raise InvalidMealPlanOperation("L'heure de service ne peut pas être calculée pour ce repas.")
-        return reconciled_item.service_at, reconciled.preparation_tasks, reconciled.preparation_warnings
+            raise InvalidMealPlanOperation(
+                "L'heure de service ne peut pas être calculée pour ce repas."
+            )
+        return (
+            reconciled_item.service_at,
+            reconciled.preparation_tasks,
+            reconciled.preparation_warnings,
+        )
 
     async def list_preparation_tasks(
         self,
@@ -549,14 +619,19 @@ class MealPlanService(BaseService[MealPlan]):
                 if status is not None and task.status != status:
                     continue
                 records.append((task, plan.version))
-        return sorted(records, key=lambda record: (record[0].scheduled_at, record[0].label.casefold()))
+        return sorted(
+            records,
+            key=lambda record: (record[0].scheduled_at, record[0].label.casefold()),
+        )
 
     async def list_preparation_warnings(self) -> list[PreparationPlanningWarning]:
         warnings: list[PreparationPlanningWarning] = []
         for plan in await self._meal_plan_repo.find_all():
             if plan.is_deleted:
                 continue
-            enriched = self._with_snapshot_stale_warnings(await self._enrich_recipe_status(plan))
+            enriched = self._with_snapshot_stale_warnings(
+                await self._enrich_recipe_status(plan)
+            )
             warnings.extend(enriched.preparation_warnings)
         return sorted(
             warnings,
@@ -579,7 +654,11 @@ class MealPlanService(BaseService[MealPlan]):
             if plan.is_deleted:
                 continue
             task_index = next(
-                (index for index, task in enumerate(plan.preparation_tasks) if task.uuid == task_uuid),
+                (
+                    index
+                    for index, task in enumerate(plan.preparation_tasks)
+                    if task.uuid == task_uuid
+                ),
                 None,
             )
             if task_index is None:
@@ -594,13 +673,28 @@ class MealPlanService(BaseService[MealPlan]):
                 )
             elif scheduled_at is not None:
                 if scheduled_at.utcoffset() is None:
-                    raise InvalidMealPlanOperation("scheduled_at must be timezone-aware")
-                updates.update(scheduled_at=scheduled_at.astimezone(timezone.utc), manual_override=True)
+                    raise InvalidMealPlanOperation(
+                        "scheduled_at must be timezone-aware"
+                    )
+                updates.update(
+                    scheduled_at=scheduled_at.astimezone(timezone.utc),
+                    manual_override=True,
+                )
             if status is not None:
                 updates["status"] = status
-                updates["completed_at"] = datetime.now(timezone.utc) if status == PreparationTaskStatus.COMPLETED else None
-                updates["cancelled_at"] = datetime.now(timezone.utc) if status == PreparationTaskStatus.CANCELLED else None
-            updated_task = PreparationTask.model_validate({**task.model_dump(), **updates})
+                updates["completed_at"] = (
+                    datetime.now(timezone.utc)
+                    if status == PreparationTaskStatus.COMPLETED
+                    else None
+                )
+                updates["cancelled_at"] = (
+                    datetime.now(timezone.utc)
+                    if status == PreparationTaskStatus.CANCELLED
+                    else None
+                )
+            updated_task = PreparationTask.model_validate(
+                {**task.model_dump(), **updates}
+            )
             tasks = list(plan.preparation_tasks)
             tasks[task_index] = updated_task
             updated_plan = plan.model_copy(
@@ -614,7 +708,9 @@ class MealPlanService(BaseService[MealPlan]):
             return updated_task, updated_plan.version
         raise InvalidMealPlanOperation(f"preparation task {task_uuid} not found")
 
-    async def reconcile_preparation_tasks(self, uuid: UUID, expected_version: int) -> MealPlan:
+    async def reconcile_preparation_tasks(
+        self, uuid: UUID, expected_version: int
+    ) -> MealPlan:
         existing = await self._get_existing(uuid)
         self._assert_version(existing, expected_version)
         reconciled = await self._reconcile_preparation_plan(existing)
@@ -632,14 +728,20 @@ class MealPlanService(BaseService[MealPlan]):
         )
         return await self._meal_plan_repo.update(updated)
 
-    async def get_household_schedule(self) -> tuple[HouseholdSchedule, list[HouseholdScheduleRule]]:
+    async def get_household_schedule(
+        self,
+    ) -> tuple[HouseholdSchedule, list[HouseholdScheduleRule]]:
         if self._household_schedule_repo is None:
             return HouseholdSchedule(), []
         schedule = await self._household_schedule_repo.get_singleton()
         if schedule is None:
-            schedule = await self._household_schedule_repo.save_singleton(HouseholdSchedule())
+            schedule = await self._household_schedule_repo.save_singleton(
+                HouseholdSchedule()
+            )
         elif schedule.schedule_mode != ScheduleMode.MEMBERS:
-            schedule = schedule.model_copy(update={"schedule_mode": ScheduleMode.MEMBERS})
+            schedule = schedule.model_copy(
+                update={"schedule_mode": ScheduleMode.MEMBERS}
+            )
         rules = await self._household_schedule_repo.list_rules(schedule.uuid)
         return schedule, rules
 
@@ -661,11 +763,15 @@ class MealPlanService(BaseService[MealPlan]):
                 "updated_at": datetime.now(timezone.utc),
             },
         )
-        normalized_rules = await self._normalize_household_schedule_rules(existing.uuid, rules)
+        normalized_rules = await self._normalize_household_schedule_rules(
+            existing.uuid, rules
+        )
         if self._household_schedule_repo is None:
             return updated, normalized_rules
         saved_schedule = await self._household_schedule_repo.save_singleton(updated)
-        saved_rules = await self._household_schedule_repo.replace_rules(saved_schedule.uuid, normalized_rules)
+        saved_rules = await self._household_schedule_repo.replace_rules(
+            saved_schedule.uuid, normalized_rules
+        )
         return saved_schedule, saved_rules
 
     async def update_household_school_zone(
@@ -711,9 +817,37 @@ class MealPlanService(BaseService[MealPlan]):
                 "created_at": existing.created_at,
                 "created_by": existing.created_by,
                 "avatar_data": existing.avatar_data,
+                "membership_id": existing.membership_id,
                 "version": existing.version + 1,
                 "updated_at": datetime.now(timezone.utc),
             },
+        )
+        if self._household_member_repo is None:
+            return updated
+        return await self._household_member_repo.save(updated)
+
+    async def link_household_membership(
+        self,
+        uuid: UUID,
+        membership_id: UUID | None,
+        expected_version: int,
+    ) -> HouseholdMember:
+        existing = await self._get_existing_household_member(uuid)
+        self._assert_version(existing, expected_version)
+        if membership_id is not None and self._household_member_repo is not None:
+            linked = await self._household_member_repo.find_by_membership_id(
+                membership_id
+            )
+            if linked is not None and linked.uuid != existing.uuid:
+                raise HouseholdMembershipAlreadyLinked(
+                    "Ce membership est déjà lié à une personne du foyer"
+                )
+        updated = existing.model_copy(
+            update={
+                "membership_id": membership_id,
+                "version": existing.version + 1,
+                "updated_at": datetime.now(timezone.utc),
+            }
         )
         if self._household_member_repo is None:
             return updated
@@ -744,7 +878,9 @@ class MealPlanService(BaseService[MealPlan]):
         if self._household_member_repo is not None:
             await self._household_member_repo.delete(uuid)
 
-    async def list_member_meal_routines(self, member_id: UUID | None = None) -> list[MemberMealRoutine]:
+    async def list_member_meal_routines(
+        self, member_id: UUID | None = None
+    ) -> list[MemberMealRoutine]:
         if self._member_meal_routine_repo is None:
             return []
         return await self._member_meal_routine_repo.list_all(member_id)
@@ -752,7 +888,9 @@ class MealPlanService(BaseService[MealPlan]):
     async def get_member_meal_routine(self, uuid: UUID) -> MemberMealRoutine:
         return await self._get_existing_member_meal_routine(uuid)
 
-    async def create_member_meal_routine(self, routine: MemberMealRoutine) -> MemberMealRoutine:
+    async def create_member_meal_routine(
+        self, routine: MemberMealRoutine
+    ) -> MemberMealRoutine:
         normalized = await self._normalize_member_meal_routine(routine)
         if self._member_meal_routine_repo is None:
             return normalized
@@ -780,16 +918,22 @@ class MealPlanService(BaseService[MealPlan]):
         )
         if not source_changed:
             candidate = self._with_preserved_member_routine_source(existing, candidate)
-        normalized = await self._normalize_member_meal_routine(candidate, refresh_source=source_changed)
+        normalized = await self._normalize_member_meal_routine(
+            candidate, refresh_source=source_changed
+        )
         if self._member_meal_routine_repo is None:
             return normalized
         return await self._member_meal_routine_repo.save(normalized, expected_version)
 
-    async def delete_member_meal_routine(self, uuid: UUID, expected_version: int) -> None:
+    async def delete_member_meal_routine(
+        self, uuid: UUID, expected_version: int
+    ) -> None:
         existing = await self._get_existing_member_meal_routine(uuid)
         self._assert_version(existing, expected_version)
         if self._member_meal_routine_repo is not None:
-            await self._member_meal_routine_repo.delete_with_expected(uuid, expected_version)
+            await self._member_meal_routine_repo.delete_with_expected(
+                uuid, expected_version
+            )
 
     async def skip_member_routine_occurrence(
         self,
@@ -801,11 +945,17 @@ class MealPlanService(BaseService[MealPlan]):
         existing = await self._get_existing_member_meal_routine(uuid)
         self._assert_version(existing, expected_version)
         for exception in existing.exceptions:
-            if exception.occurrence_date == occurrence_date and exception.slot_code == existing.slot_code:
+            if (
+                exception.occurrence_date == occurrence_date
+                and exception.slot_code == existing.slot_code
+            ):
                 return existing, exception
 
         exception = MemberRoutineOccurrenceException(
-            uuid=uuid5(NAMESPACE_URL, f"member-routine-exception:{existing.uuid}:{occurrence_date}:{existing.slot_code}"),
+            uuid=uuid5(
+                NAMESPACE_URL,
+                f"member-routine-exception:{existing.uuid}:{occurrence_date}:{existing.slot_code}",
+            ),
             occurrence_date=occurrence_date,
             slot_code=existing.slot_code,
             kind=MemberRoutineExceptionKind.SKIP,
@@ -819,7 +969,9 @@ class MealPlanService(BaseService[MealPlan]):
             },
         )
         if self._member_meal_routine_repo is not None:
-            updated = await self._member_meal_routine_repo.save(updated, expected_version)
+            updated = await self._member_meal_routine_repo.save(
+                updated, expected_version
+            )
         return updated, exception
 
     async def restore_member_routine_occurrence(
@@ -833,7 +985,10 @@ class MealPlanService(BaseService[MealPlan]):
         exceptions = [
             exception
             for exception in existing.exceptions
-            if not (exception.occurrence_date == occurrence_date and exception.slot_code == existing.slot_code)
+            if not (
+                exception.occurrence_date == occurrence_date
+                and exception.slot_code == existing.slot_code
+            )
         ]
         if len(exceptions) == len(existing.exceptions):
             return existing
@@ -874,7 +1029,9 @@ class MealPlanService(BaseService[MealPlan]):
         date_start: date,
         date_end: date,
     ) -> dict:
-        self._assert_calendar_range(date_start, date_end, end_field="date_end", start_field="date_start")
+        self._assert_calendar_range(
+            date_start, date_end, end_field="date_end", start_field="date_start"
+        )
         routine = await self._get_existing_member_meal_routine(uuid)
         calendar = await self.get_calendar(date_start, date_end)
         plan = calendar.model_copy(
@@ -888,27 +1045,35 @@ class MealPlanService(BaseService[MealPlan]):
         )
         plan = await self._apply_member_routines(plan, routines=[routine])
         occurrences = [
-            occurrence
-            for slot in plan.slots
-            for occurrence in slot.routine_occurrences
+            occurrence for slot in plan.slots for occurrence in slot.routine_occurrences
         ]
         return {
             "routine_uuid": str(routine.uuid),
             "member_id": str(routine.member_id),
             "period": {"start": date_start.isoformat(), "end": date_end.isoformat()},
             "occurrences_count": len(occurrences),
-            "occurrences": [occurrence.model_dump(mode="json") for occurrence in occurrences],
+            "occurrences": [
+                occurrence.model_dump(mode="json") for occurrence in occurrences
+            ],
             "shopping_projection": self._build_projection_for_plan(plan),
         }
 
     async def list_school_vacation_periods(self) -> list[SchoolVacationPeriod]:
         if self._school_vacation_period_repo is None:
             return []
-        periods = [period for period in await self._school_vacation_period_repo.find_all() if not period.is_deleted]
-        periods.sort(key=lambda period: (period.start_date, period.end_date, period.name))
+        periods = [
+            period
+            for period in await self._school_vacation_period_repo.find_all()
+            if not period.is_deleted
+        ]
+        periods.sort(
+            key=lambda period: (period.start_date, period.end_date, period.name)
+        )
         return periods
 
-    async def create_school_vacation_period(self, period: SchoolVacationPeriod) -> SchoolVacationPeriod:
+    async def create_school_vacation_period(
+        self, period: SchoolVacationPeriod
+    ) -> SchoolVacationPeriod:
         if self._school_vacation_period_repo is None:
             return period
         return await self._school_vacation_period_repo.create(period)
@@ -934,7 +1099,9 @@ class MealPlanService(BaseService[MealPlan]):
             return updated
         return await self._school_vacation_period_repo.update(updated)
 
-    async def delete_school_vacation_period(self, uuid: UUID, expected_version: int) -> None:
+    async def delete_school_vacation_period(
+        self, uuid: UUID, expected_version: int
+    ) -> None:
         existing = await self._get_existing_school_vacation_period(uuid)
         self._assert_version(existing, expected_version)
         if self._school_vacation_period_repo is None:
@@ -953,14 +1120,21 @@ class MealPlanService(BaseService[MealPlan]):
             date_start,
             date_end,
         )
-        incoming = await self._fetch_official_school_vacation_periods(resolved_zone, range_start, range_end)
+        incoming = await self._fetch_official_school_vacation_periods(
+            resolved_zone, range_start, range_end
+        )
         if self._school_vacation_period_repo is None:
             return resolved_zone, range_start, range_end, len(incoming), 0, 0, incoming
 
-        existing = await self._list_official_school_vacation_periods(resolved_zone, range_start, range_end)
-        created_count, updated_count, stale_periods, synced_periods = (
-            await self._reconcile_official_school_vacation_periods(incoming, existing)
+        existing = await self._list_official_school_vacation_periods(
+            resolved_zone, range_start, range_end
         )
+        (
+            created_count,
+            updated_count,
+            stale_periods,
+            synced_periods,
+        ) = await self._reconcile_official_school_vacation_periods(incoming, existing)
         return (
             resolved_zone,
             range_start,
@@ -978,11 +1152,15 @@ class MealPlanService(BaseService[MealPlan]):
         date_end: date | None,
     ) -> tuple[SchoolZone, date, date]:
         if school_zone is None:
-            raise InvalidMealPlanOperation("Une zone scolaire doit être définie avant de récupérer le calendrier officiel.")
+            raise InvalidMealPlanOperation(
+                "Une zone scolaire doit être définie avant de récupérer le calendrier officiel."
+            )
         range_start = date_start or date(date.today().year, 1, 1)
         range_end = date_end or date(date.today().year + 2, 12, 31)
         if range_end < range_start:
-            raise InvalidMealPlanOperation("date_end must be greater than or equal to date_start")
+            raise InvalidMealPlanOperation(
+                "date_end must be greater than or equal to date_start"
+            )
         return school_zone, range_start, range_end
 
     async def _fetch_official_school_vacation_periods(
@@ -992,8 +1170,12 @@ class MealPlanService(BaseService[MealPlan]):
         date_end: date,
     ) -> list[SchoolVacationPeriod]:
         if self._school_vacation_calendar_client is None:
-            raise InvalidMealPlanOperation("Le client du calendrier officiel n'est pas configuré.")
-        periods = await self._school_vacation_calendar_client.fetch_periods(school_zone, date_start, date_end)
+            raise InvalidMealPlanOperation(
+                "Le client du calendrier officiel n'est pas configuré."
+            )
+        periods = await self._school_vacation_calendar_client.fetch_periods(
+            school_zone, date_start, date_end
+        )
         if not periods:
             raise SchoolVacationCalendarUnavailable(
                 "Le calendrier officiel n'a retourné aucune période pour la zone et les dates demandées."
@@ -1032,7 +1214,11 @@ class MealPlanService(BaseService[MealPlan]):
         synced_periods: list[SchoolVacationPeriod] = []
         matched_uuids: set[UUID] = set()
         for period in incoming:
-            synced, was_created, was_updated = await self._upsert_official_school_vacation_period(
+            (
+                synced,
+                was_created,
+                was_updated,
+            ) = await self._upsert_official_school_vacation_period(
                 period,
                 remaining_by_name.get(period.name, []),
                 matched_uuids,
@@ -1042,12 +1228,16 @@ class MealPlanService(BaseService[MealPlan]):
             created_count += int(was_created)
             updated_count += int(was_updated)
 
-        stale_periods = [period for period in existing if period.uuid not in matched_uuids]
+        stale_periods = [
+            period for period in existing if period.uuid not in matched_uuids
+        ]
         if self._school_vacation_period_repo is not None:
             for period in stale_periods:
                 await self._school_vacation_period_repo.delete(period.uuid)
 
-        synced_periods.sort(key=lambda period: (period.start_date, period.end_date, period.name))
+        synced_periods.sort(
+            key=lambda period: (period.start_date, period.end_date, period.name)
+        )
         return created_count, updated_count, stale_periods, synced_periods
 
     async def _upsert_official_school_vacation_period(
@@ -1060,14 +1250,17 @@ class MealPlanService(BaseService[MealPlan]):
             (
                 candidate
                 for candidate in candidates
-                if candidate.start_date == incoming.start_date and candidate.end_date == incoming.end_date
+                if candidate.start_date == incoming.start_date
+                and candidate.end_date == incoming.end_date
             ),
             None,
         )
         if exact is not None:
             return exact, False, False
 
-        candidate = next((item for item in candidates if item.uuid not in matched_uuids), None)
+        candidate = next(
+            (item for item in candidates if item.uuid not in matched_uuids), None
+        )
         if candidate is None:
             if self._school_vacation_period_repo is None:
                 return incoming, True, False
@@ -1141,11 +1334,16 @@ class MealPlanService(BaseService[MealPlan]):
                     },
                 )
 
-        headcount_days = sum(self._slot_projection_headcount(slot) for slot in plan.slots)
+        headcount_days = sum(
+            self._slot_projection_headcount(slot) for slot in plan.slots
+        )
         groups = {item["group"] for item in grouped.values() if item.get("group")}
         return {
             "meal_plan_uuid": str(plan.uuid),
-            "period": {"start": plan.date_start.isoformat(), "end": plan.date_end.isoformat()},
+            "period": {
+                "start": plan.date_start.isoformat(),
+                "end": plan.date_end.isoformat(),
+            },
             "generated_at": generated_at,
             "totals": {
                 "headcount_days": headcount_days,
@@ -1195,7 +1393,9 @@ class MealPlanService(BaseService[MealPlan]):
                         "name": ingredient.name,
                         "group": ingredient.group,
                         "rayon": ingredient.rayon,
-                        "supplier_uuid": str(ingredient.supplier_uuid) if ingredient.supplier_uuid is not None else None,
+                        "supplier_uuid": str(ingredient.supplier_uuid)
+                        if ingredient.supplier_uuid is not None
+                        else None,
                         "season_months": ingredient.season_months,
                         "lines": [],
                         "aggregated": {"quantity": 0.0, "unit": unit},
@@ -1217,7 +1417,11 @@ class MealPlanService(BaseService[MealPlan]):
                 entry["aggregated"]["quantity"] += scaled_quantity
             return
 
-        if item.item_type != MealItemType.INGREDIENT or item.ingredient_uuid is None or not item.ingredient_unit:
+        if (
+            item.item_type != MealItemType.INGREDIENT
+            or item.ingredient_uuid is None
+            or not item.ingredient_unit
+        ):
             return
         headcount = MealPlanService._item_headcount(item, slot.headcount, 1)
         unit, conversion_factor = _normalise_shopping_unit(item.ingredient_unit)
@@ -1303,7 +1507,9 @@ class MealPlanService(BaseService[MealPlan]):
                         "name": ingredient.name,
                         "group": ingredient.group,
                         "rayon": ingredient.rayon,
-                        "supplier_uuid": str(ingredient.supplier_uuid) if ingredient.supplier_uuid is not None else None,
+                        "supplier_uuid": str(ingredient.supplier_uuid)
+                        if ingredient.supplier_uuid is not None
+                        else None,
                         "season_months": ingredient.season_months,
                         "lines": [],
                         "aggregated": {"quantity": 0.0, "unit": unit},
@@ -1396,7 +1602,9 @@ class MealPlanService(BaseService[MealPlan]):
             "slot_date": occurrence.occurrence_date.isoformat(),
             "slot_code": occurrence.slot_code,
             "source_food_type": source_food_type,
-            "recipe_uuid": str(occurrence.recipe_uuid) if occurrence.recipe_uuid is not None else None,
+            "recipe_uuid": str(occurrence.recipe_uuid)
+            if occurrence.recipe_uuid is not None
+            else None,
             "unit_quantity": unit_quantity,
             "occurrence_count": occurrence.repetitions,
             "scaled_quantity": scaled_quantity,
@@ -1426,7 +1634,9 @@ class MealPlanService(BaseService[MealPlan]):
             return
         warnings.append(warning)
 
-    async def _get_or_create_perpetual_plan(self, date_start: date, date_end: date) -> MealPlan:
+    async def _get_or_create_perpetual_plan(
+        self, date_start: date, date_end: date
+    ) -> MealPlan:
         existing = await self._find_perpetual_plan()
         if existing is not None:
             return existing
@@ -1447,7 +1657,9 @@ class MealPlanService(BaseService[MealPlan]):
                 return plan
         return None
 
-    def _resolve_calendar_range(self, date_start: date | None, date_end: date | None) -> tuple[date, date]:
+    def _resolve_calendar_range(
+        self, date_start: date | None, date_end: date | None
+    ) -> tuple[date, date]:
         start = date_start or date.today()
         end = date_end or (start + timedelta(days=DEFAULT_CALENDAR_DAYS - 1))
         self._assert_calendar_range(start, end)
@@ -1479,16 +1691,26 @@ class MealPlanService(BaseService[MealPlan]):
         hydrate_legacy_recipes: bool = False,
     ) -> MealPlan:
         slot_codes = await self._meal_slot_codes()
-        slots = MealPlan._complete_slots_for_period(plan.slots, date_start, date_end, slot_codes)
-        projected = plan.model_copy(update={"date_start": date_start, "date_end": date_end, "slots": slots})
+        slots = MealPlan._complete_slots_for_period(
+            plan.slots, date_start, date_end, slot_codes
+        )
+        projected = plan.model_copy(
+            update={"date_start": date_start, "date_end": date_end, "slots": slots}
+        )
         projected = await self._apply_household_schedule(projected)
-        projected = await self._with_legacy_entries(projected, hydrate_recipe_snapshots=hydrate_legacy_recipes)
+        projected = await self._with_legacy_entries(
+            projected, hydrate_recipe_snapshots=hydrate_legacy_recipes
+        )
         projected = await self._apply_member_routines(projected)
-        return self._with_snapshot_stale_warnings(await self._enrich_recipe_status(projected))
+        return self._with_snapshot_stale_warnings(
+            await self._enrich_recipe_status(projected)
+        )
 
     async def _complete_plan_slots(self, plan: MealPlan) -> MealPlan:
         slot_codes = await self._meal_slot_codes()
-        slots = MealPlan._complete_slots_for_period(plan.slots, plan.date_start, plan.date_end, slot_codes)
+        slots = MealPlan._complete_slots_for_period(
+            plan.slots, plan.date_start, plan.date_end, slot_codes
+        )
         completed = plan.model_copy(update={"slots": slots})
         return await self._apply_household_schedule(completed)
 
@@ -1496,9 +1718,9 @@ class MealPlanService(BaseService[MealPlan]):
         persisted: list[MealSlot] = []
         for slot in slots:
             items = self._renumber(slot.items)
-            has_manual_headcount = (
-                slot.headcount_source == HeadcountSource.MANUAL
-                or (slot.headcount is not None and slot.headcount_source != HeadcountSource.HOUSEHOLD_SCHEDULE)
+            has_manual_headcount = slot.headcount_source == HeadcountSource.MANUAL or (
+                slot.headcount is not None
+                and slot.headcount_source != HeadcountSource.HOUSEHOLD_SCHEDULE
             )
             if not items and not has_manual_headcount:
                 continue
@@ -1527,7 +1749,10 @@ class MealPlanService(BaseService[MealPlan]):
 
     async def _meal_slot_codes(self) -> tuple[SlotCode, ...]:
         preferences = await self.get_tenant_preferences()
-        return tuple(slot.code for slot in sorted(preferences.meal_slots, key=lambda item: item.position))
+        return tuple(
+            slot.code
+            for slot in sorted(preferences.meal_slots, key=lambda item: item.position)
+        )
 
     async def _apply_household_schedule(self, plan: MealPlan) -> MealPlan:
         if self._household_schedule_repo is None:
@@ -1539,7 +1764,12 @@ class MealPlanService(BaseService[MealPlan]):
 
         active_member_ids = await self._active_household_member_ids()
         rule_by_key = {
-            (rule.week_parity, rule.school_period_type, rule.day_of_week, rule.meal_slot_code): rule
+            (
+                rule.week_parity,
+                rule.school_period_type,
+                rule.day_of_week,
+                rule.meal_slot_code,
+            ): rule
             for rule in rules
         }
         period_types_by_date: dict[date, SchoolPeriodType] = {}
@@ -1553,7 +1783,9 @@ class MealPlanService(BaseService[MealPlan]):
 
             school_period_type = period_types_by_date.get(slot.date)
             if school_period_type is None:
-                school_period_type = await self._school_period_type(slot.date, schedule.school_zone)
+                school_period_type = await self._school_period_type(
+                    slot.date, schedule.school_zone
+                )
                 period_types_by_date[slot.date] = school_period_type
 
             rule = rule_by_key.get(
@@ -1616,7 +1848,10 @@ class MealPlanService(BaseService[MealPlan]):
         if not active_routines:
             return plan.model_copy(
                 update={
-                    "slots": [slot.model_copy(update={"routine_occurrences": []}) for slot in plan.slots],
+                    "slots": [
+                        slot.model_copy(update={"routine_occurrences": []})
+                        for slot in plan.slots
+                    ],
                 },
             )
 
@@ -1627,7 +1862,12 @@ class MealPlanService(BaseService[MealPlan]):
                 for routine in active_routines
                 if self._member_routine_applies(routine, slot)
             ]
-            occurrences.sort(key=lambda occurrence: (occurrence.member_id, occurrence.label.casefold()))
+            occurrences.sort(
+                key=lambda occurrence: (
+                    occurrence.member_id,
+                    occurrence.label.casefold(),
+                )
+            )
             slots.append(slot.model_copy(update={"routine_occurrences": occurrences}))
         return plan.model_copy(update={"slots": slots})
 
@@ -1639,7 +1879,9 @@ class MealPlanService(BaseService[MealPlan]):
         ) and not MealPlanService._member_routine_is_skipped(routine, slot)
 
     @staticmethod
-    def _member_routine_matches_slot_and_period(routine: MemberMealRoutine, slot: MealSlot) -> bool:
+    def _member_routine_matches_slot_and_period(
+        routine: MemberMealRoutine, slot: MealSlot
+    ) -> bool:
         day_of_week = DAY_OF_WEEK_BY_INDEX[slot.date.weekday()]
         return (
             routine.slot_code == slot.slot_code
@@ -1659,8 +1901,12 @@ class MealPlanService(BaseService[MealPlan]):
         )
 
     @staticmethod
-    def _member_routine_occurrence(routine: MemberMealRoutine, occurrence_date: date) -> MemberRoutineOccurrence:
-        occurrence_key = f"{routine.uuid}:{occurrence_date.isoformat()}:{routine.slot_code}"
+    def _member_routine_occurrence(
+        routine: MemberMealRoutine, occurrence_date: date
+    ) -> MemberRoutineOccurrence:
+        occurrence_key = (
+            f"{routine.uuid}:{occurrence_date.isoformat()}:{routine.slot_code}"
+        )
         return MemberRoutineOccurrence(
             uuid=uuid5(NAMESPACE_URL, f"member-routine-occurrence:{occurrence_key}"),
             routine_uuid=routine.uuid,
@@ -1684,7 +1930,9 @@ class MealPlanService(BaseService[MealPlan]):
     ) -> SchoolPeriodType:
         if self._school_vacation_period_repo is None:
             return SchoolPeriodType.REGULAR
-        periods = await self._school_vacation_period_repo.find_for_date(target_date, school_zone)
+        periods = await self._school_vacation_period_repo.find_for_date(
+            target_date, school_zone
+        )
         if periods:
             return SchoolPeriodType.VACATION
         return SchoolPeriodType.REGULAR
@@ -1704,14 +1952,18 @@ class MealPlanService(BaseService[MealPlan]):
     ) -> MealPlan:
         entries = [
             entry
-            for entry in await self._meal_plan_repo.find_legacy_entries(plan.date_start, plan.date_end)
+            for entry in await self._meal_plan_repo.find_legacy_entries(
+                plan.date_start, plan.date_end
+            )
             if entry.status == "active"
         ]
         if not entries:
             return plan
 
         slots = [slot.model_copy(deep=True) for slot in plan.slots]
-        slot_indexes = {(slot.date, slot.slot_code): index for index, slot in enumerate(slots)}
+        slot_indexes = {
+            (slot.date, slot.slot_code): index for index, slot in enumerate(slots)
+        }
         existing_legacy_ids = {
             (slot.date, slot.slot_code, item.legacy_id)
             for slot in slots
@@ -1734,13 +1986,19 @@ class MealPlanService(BaseService[MealPlan]):
 
             pending_offset = pending_counts_by_slot.get(slot_index, 0)
             pending_counts_by_slot[slot_index] = pending_offset + 1
-            pending_items.append((entry, slot_index, len(slots[slot_index].items) + pending_offset))
+            pending_items.append(
+                (entry, slot_index, len(slots[slot_index].items) + pending_offset)
+            )
             existing_legacy_ids.add((entry.date, slot_code, entry.legacy_id))
 
-        hydrated_items = await asyncio.gather(*(
-            self._legacy_entry_to_item(entry, position, hydrate_recipe_snapshot=hydrate_recipe_snapshots)
-            for entry, _, position in pending_items
-        ))
+        hydrated_items = await asyncio.gather(
+            *(
+                self._legacy_entry_to_item(
+                    entry, position, hydrate_recipe_snapshot=hydrate_recipe_snapshots
+                )
+                for entry, _, position in pending_items
+            )
+        )
         for (_, slot_index, _), item in zip(pending_items, hydrated_items, strict=True):
             slot = slots[slot_index]
             slots[slot_index] = slot.model_copy(update={"items": [*slot.items, item]})
@@ -1761,7 +2019,9 @@ class MealPlanService(BaseService[MealPlan]):
                     item_type=MealItemType.RECIPE,
                     headcount=entry.headcount,
                     recipe_uuid=entry.recipe_uuid,
-                    recipe_snapshot=self._legacy_recipe_snapshot(entry, entry.recipe_uuid),
+                    recipe_snapshot=self._legacy_recipe_snapshot(
+                        entry, entry.recipe_uuid
+                    ),
                     legacy_id=entry.legacy_id,
                 )
             try:
@@ -1795,7 +2055,9 @@ class MealPlanService(BaseService[MealPlan]):
         return self._legacy_mixed_item(entry, position)
 
     @staticmethod
-    def _legacy_recipe_snapshot(entry: LegacyMealPlanEntry, recipe_uuid: UUID) -> RecipeSnapshot:
+    def _legacy_recipe_snapshot(
+        entry: LegacyMealPlanEntry, recipe_uuid: UUID
+    ) -> RecipeSnapshot:
         return RecipeSnapshot(
             recipe_uuid=recipe_uuid,
             title=entry.recipe_title or MealPlanService._legacy_item_label(entry),
@@ -1839,11 +2101,15 @@ class MealPlanService(BaseService[MealPlan]):
             return "dinner"
         return "dinner"
 
-    async def _reconcile_all_preparation_plans(self, preferences: TenantPreferences) -> None:
+    async def _reconcile_all_preparation_plans(
+        self, preferences: TenantPreferences
+    ) -> None:
         for plan in await self._meal_plan_repo.find_all():
             if plan.is_deleted:
                 continue
-            reconciled = await self._reconcile_preparation_plan(plan, preferences=preferences)
+            reconciled = await self._reconcile_preparation_plan(
+                plan, preferences=preferences
+            )
             if (
                 reconciled.slots == plan.slots
                 and reconciled.preparation_tasks == plan.preparation_tasks
@@ -1876,7 +2142,11 @@ class MealPlanService(BaseService[MealPlan]):
         for slot in plan.slots:
             reconciled_items: list[MealItem] = []
             for item in slot.items:
-                if item.item_type != MealItemType.RECIPE or item.recipe_snapshot is None or item.recipe_uuid is None:
+                if (
+                    item.item_type != MealItemType.RECIPE
+                    or item.recipe_snapshot is None
+                    or item.recipe_uuid is None
+                ):
                     reconciled_items.append(item)
                     continue
                 service_at, service_warnings = self._resolve_service_at(
@@ -1889,7 +2159,10 @@ class MealPlanService(BaseService[MealPlan]):
                 warnings.extend(service_warnings)
                 reconciled_item = item.model_copy(update={"service_at": service_at})
                 reconciled_items.append(reconciled_item)
-                if service_at is None or not item.recipe_snapshot.preparation_constraints:
+                if (
+                    service_at is None
+                    or not item.recipe_snapshot.preparation_constraints
+                ):
                     continue
                 item_tasks, item_warnings = self._calculate_preparation_tasks(
                     plan,
@@ -1933,12 +2206,14 @@ class MealPlanService(BaseService[MealPlan]):
     ) -> tuple[datetime | None, list[PreparationPlanningWarning]]:
         definition = slot_definitions.get(slot.slot_code)
         if definition is None:
-            return None, [PreparationPlanningWarning(
-                code="unknown_meal_slot",
-                message=f"Le créneau {slot.slot_code} ne possède pas d'heure de service configurée.",
-                meal_plan_uuid=plan.uuid,
-                source_meal_item_uuid=item.uuid,
-            )]
+            return None, [
+                PreparationPlanningWarning(
+                    code="unknown_meal_slot",
+                    message=f"Le créneau {slot.slot_code} ne possède pas d'heure de service configurée.",
+                    meal_plan_uuid=plan.uuid,
+                    source_meal_item_uuid=item.uuid,
+                )
+            ]
 
         target_time = item.service_time or definition.local_time
         zone = ZoneInfo(preferences.timezone)
@@ -1947,30 +2222,37 @@ class MealPlanService(BaseService[MealPlan]):
         second = local_naive.replace(tzinfo=zone, fold=1)
 
         def round_trips(value: datetime) -> bool:
-            return value.astimezone(timezone.utc).astimezone(zone).replace(tzinfo=None) == local_naive
+            return (
+                value.astimezone(timezone.utc).astimezone(zone).replace(tzinfo=None)
+                == local_naive
+            )
 
         valid_first = round_trips(first)
         valid_second = round_trips(second)
         if not valid_first and not valid_second:
-            return None, [PreparationPlanningWarning(
-                code="nonexistent_local_time",
-                message=(
-                    f"L'heure locale {target_time.strftime('%H:%M')} n'existe pas le {slot.date.isoformat()} "
-                    f"dans le fuseau {preferences.timezone}."
-                ),
-                meal_plan_uuid=plan.uuid,
-                source_meal_item_uuid=item.uuid,
-            )]
+            return None, [
+                PreparationPlanningWarning(
+                    code="nonexistent_local_time",
+                    message=(
+                        f"L'heure locale {target_time.strftime('%H:%M')} n'existe pas le {slot.date.isoformat()} "
+                        f"dans le fuseau {preferences.timezone}."
+                    ),
+                    meal_plan_uuid=plan.uuid,
+                    source_meal_item_uuid=item.uuid,
+                )
+            ]
         if valid_first and valid_second and first.utcoffset() != second.utcoffset():
-            return None, [PreparationPlanningWarning(
-                code="ambiguous_local_time",
-                message=(
-                    f"L'heure locale {target_time.strftime('%H:%M')} existe deux fois le {slot.date.isoformat()} "
-                    f"dans le fuseau {preferences.timezone}; une validation humaine est requise."
-                ),
-                meal_plan_uuid=plan.uuid,
-                source_meal_item_uuid=item.uuid,
-            )]
+            return None, [
+                PreparationPlanningWarning(
+                    code="ambiguous_local_time",
+                    message=(
+                        f"L'heure locale {target_time.strftime('%H:%M')} existe deux fois le {slot.date.isoformat()} "
+                        f"dans le fuseau {preferences.timezone}; une validation humaine est requise."
+                    ),
+                    meal_plan_uuid=plan.uuid,
+                    source_meal_item_uuid=item.uuid,
+                )
+            ]
         selected = first if valid_first else second
         return selected.astimezone(timezone.utc), []
 
@@ -1988,41 +2270,49 @@ class MealPlanService(BaseService[MealPlan]):
         constraints = snapshot.preparation_constraints
         by_key = {constraint.key: constraint for constraint in constraints}
         if len(by_key) != len(constraints):
-            return [], [PreparationPlanningWarning(
-                code="duplicate_constraint_key",
-                message="La recette contient plusieurs contraintes de préparation avec la même clé.",
-                meal_plan_uuid=plan.uuid,
-                source_meal_item_uuid=item.uuid,
-                target_meal_at=service_at,
-            )]
+            return [], [
+                PreparationPlanningWarning(
+                    code="duplicate_constraint_key",
+                    message="La recette contient plusieurs contraintes de préparation avec la même clé.",
+                    meal_plan_uuid=plan.uuid,
+                    source_meal_item_uuid=item.uuid,
+                    target_meal_at=service_at,
+                )
+            ]
 
         for constraint in constraints:
             missing = sorted(set(constraint.depends_on) - set(by_key))
             if missing:
-                return [], [PreparationPlanningWarning(
-                    code="unknown_constraint_dependency",
-                    message=(
-                        f"La contrainte {constraint.key} dépend de contraintes absentes: {', '.join(missing)}."
-                    ),
-                    meal_plan_uuid=plan.uuid,
-                    source_meal_item_uuid=item.uuid,
-                    source_constraint_key=constraint.key,
-                    target_meal_at=service_at,
-                )]
+                return [], [
+                    PreparationPlanningWarning(
+                        code="unknown_constraint_dependency",
+                        message=(
+                            f"La contrainte {constraint.key} dépend de contraintes absentes: {', '.join(missing)}."
+                        ),
+                        meal_plan_uuid=plan.uuid,
+                        source_meal_item_uuid=item.uuid,
+                        source_constraint_key=constraint.key,
+                        target_meal_at=service_at,
+                    )
+                ]
 
         pending = set(by_key)
         resolved: set[str] = set()
         ordered_keys: list[str] = []
         while pending:
-            ready = sorted(key for key in pending if set(by_key[key].depends_on) <= resolved)
+            ready = sorted(
+                key for key in pending if set(by_key[key].depends_on) <= resolved
+            )
             if not ready:
-                return [], [PreparationPlanningWarning(
-                    code="cyclic_constraint_dependencies",
-                    message="Les contraintes de préparation de la recette contiennent un cycle.",
-                    meal_plan_uuid=plan.uuid,
-                    source_meal_item_uuid=item.uuid,
-                    target_meal_at=service_at,
-                )]
+                return [], [
+                    PreparationPlanningWarning(
+                        code="cyclic_constraint_dependencies",
+                        message="Les contraintes de préparation de la recette contiennent un cycle.",
+                        meal_plan_uuid=plan.uuid,
+                        source_meal_item_uuid=item.uuid,
+                        target_meal_at=service_at,
+                    )
+                ]
             ordered_keys.extend(ready)
             resolved.update(ready)
             pending -= set(ready)
@@ -2033,11 +2323,19 @@ class MealPlanService(BaseService[MealPlan]):
                 dependents[dependency].append(constraint.key)
 
         starts: dict[str, datetime] = {}
-        headcount = MealPlanService._item_headcount(item, slot.headcount, snapshot.servings_default)
+        headcount = MealPlanService._item_headcount(
+            item, slot.headcount, snapshot.servings_default
+        )
         for key in reversed(ordered_keys):
             constraint = by_key[key]
-            finish = min((starts[dependent] for dependent in dependents[key]), default=service_at)
-            scale = headcount / snapshot.servings_default if constraint.scales_with_servings else 1.0
+            finish = min(
+                (starts[dependent] for dependent in dependents[key]), default=service_at
+            )
+            scale = (
+                headcount / snapshot.servings_default
+                if constraint.scales_with_servings
+                else 1.0
+            )
             duration_minutes = max(1, math.ceil(constraint.duration_minutes * scale))
             starts[key] = finish - timedelta(minutes=duration_minutes)
 
@@ -2061,7 +2359,9 @@ class MealPlanService(BaseService[MealPlan]):
             )
             tasks.append(task)
             if constraint.reminder_lead_minutes is not None:
-                reminder_at = start_at - timedelta(minutes=constraint.reminder_lead_minutes)
+                reminder_at = start_at - timedelta(
+                    minutes=constraint.reminder_lead_minutes
+                )
                 tasks.append(
                     MealPlanService._automatic_preparation_task(
                         plan,
@@ -2077,19 +2377,25 @@ class MealPlanService(BaseService[MealPlan]):
                         target_slot_code=slot.slot_code,
                     )
                 )
-            earliest_at = min(task.scheduled_at for task in tasks if task.source_constraint_key == constraint.key)
+            earliest_at = min(
+                task.scheduled_at
+                for task in tasks
+                if task.source_constraint_key == constraint.key
+            )
             if earliest_at < now:
-                warnings.append(PreparationPlanningWarning(
-                    code="insufficient_lead_time",
-                    message=(
-                        f"Le temps disponible est insuffisant pour « {constraint.label} » avant le repas "
-                        f"du {slot.date.isoformat()}."
-                    ),
-                    meal_plan_uuid=plan.uuid,
-                    source_meal_item_uuid=item.uuid,
-                    source_constraint_key=constraint.key,
-                    target_meal_at=service_at,
-                ))
+                warnings.append(
+                    PreparationPlanningWarning(
+                        code="insufficient_lead_time",
+                        message=(
+                            f"Le temps disponible est insuffisant pour « {constraint.label} » avant le repas "
+                            f"du {slot.date.isoformat()}."
+                        ),
+                        meal_plan_uuid=plan.uuid,
+                        source_meal_item_uuid=item.uuid,
+                        source_constraint_key=constraint.key,
+                        target_meal_at=service_at,
+                    )
+                )
         return tasks, warnings
 
     @staticmethod
@@ -2152,36 +2458,47 @@ class MealPlanService(BaseService[MealPlan]):
             if existing.status == PreparationTaskStatus.COMPLETED:
                 merged.append(existing)
                 if (
-                    existing.calculated_scheduled_at != calculated.calculated_scheduled_at
+                    existing.calculated_scheduled_at
+                    != calculated.calculated_scheduled_at
                     or existing.target_meal_at != calculated.target_meal_at
                 ):
-                    warnings.append(PreparationPlanningWarning(
-                        code="completed_task_retained",
-                        message=(
-                            f"La tâche terminée « {existing.label} » est conservée dans l'historique malgré "
-                            "la modification du repas."
-                        ),
-                        meal_plan_uuid=plan.uuid,
-                        source_meal_item_uuid=existing.source_meal_item_uuid,
-                        source_constraint_key=existing.source_constraint_key,
-                        target_meal_at=calculated.target_meal_at,
-                        requires_confirmation=False,
-                    ))
+                    warnings.append(
+                        PreparationPlanningWarning(
+                            code="completed_task_retained",
+                            message=(
+                                f"La tâche terminée « {existing.label} » est conservée dans l'historique malgré "
+                                "la modification du repas."
+                            ),
+                            meal_plan_uuid=plan.uuid,
+                            source_meal_item_uuid=existing.source_meal_item_uuid,
+                            source_constraint_key=existing.source_constraint_key,
+                            target_meal_at=calculated.target_meal_at,
+                            requires_confirmation=False,
+                        )
+                    )
                 continue
             if existing.manual_override:
-                merged.append(calculated.model_copy(update={
-                    "scheduled_at": existing.scheduled_at,
-                    "manual_override": True,
-                    "status": existing.status,
-                    "completed_at": existing.completed_at,
-                    "cancelled_at": existing.cancelled_at,
-                }))
+                merged.append(
+                    calculated.model_copy(
+                        update={
+                            "scheduled_at": existing.scheduled_at,
+                            "manual_override": True,
+                            "status": existing.status,
+                            "completed_at": existing.completed_at,
+                            "cancelled_at": existing.cancelled_at,
+                        }
+                    )
+                )
                 continue
-            merged.append(calculated.model_copy(update={
-                "status": existing.status,
-                "completed_at": existing.completed_at,
-                "cancelled_at": existing.cancelled_at,
-            }))
+            merged.append(
+                calculated.model_copy(
+                    update={
+                        "status": existing.status,
+                        "completed_at": existing.completed_at,
+                        "cancelled_at": existing.cancelled_at,
+                    }
+                )
+            )
 
         for existing in plan.preparation_tasks:
             if existing.uuid in calculated_uuids:
@@ -2190,19 +2507,23 @@ class MealPlanService(BaseService[MealPlan]):
                 merged.append(existing)
             elif existing.status == PreparationTaskStatus.COMPLETED:
                 merged.append(existing)
-                warnings.append(PreparationPlanningWarning(
-                    code="completed_task_retained",
-                    message=(
-                        f"La tâche terminée « {existing.label} » reste disponible dans l'historique alors que "
-                        "sa contrainte source n'est plus planifiée."
-                    ),
-                    meal_plan_uuid=plan.uuid,
-                    source_meal_item_uuid=existing.source_meal_item_uuid,
-                    source_constraint_key=existing.source_constraint_key,
-                    target_meal_at=existing.target_meal_at,
-                    requires_confirmation=False,
-                ))
-        return sorted(merged, key=lambda task: (task.scheduled_at, task.label.casefold())), warnings
+                warnings.append(
+                    PreparationPlanningWarning(
+                        code="completed_task_retained",
+                        message=(
+                            f"La tâche terminée « {existing.label} » reste disponible dans l'historique alors que "
+                            "sa contrainte source n'est plus planifiée."
+                        ),
+                        meal_plan_uuid=plan.uuid,
+                        source_meal_item_uuid=existing.source_meal_item_uuid,
+                        source_constraint_key=existing.source_constraint_key,
+                        target_meal_at=existing.target_meal_at,
+                        requires_confirmation=False,
+                    )
+                )
+        return sorted(
+            merged, key=lambda task: (task.scheduled_at, task.label.casefold())
+        ), warnings
 
     async def _prepare_for_save(self, plan: MealPlan) -> MealPlan:
         slots = []
@@ -2212,22 +2533,39 @@ class MealPlanService(BaseService[MealPlan]):
         return plan.model_copy(update={"slots": slots})
 
     async def _hydrate_item_if_needed(self, item: MealItem) -> MealItem:
-        if item.item_type == MealItemType.RECIPE and item.recipe_uuid is not None and item.recipe_snapshot is None:
-            return item.model_copy(update={"recipe_snapshot": await self._get_recipe_snapshot(item.recipe_uuid)})
-        if item.item_type == MealItemType.INGREDIENT and item.ingredient_uuid is not None:
+        if (
+            item.item_type == MealItemType.RECIPE
+            and item.recipe_uuid is not None
+            and item.recipe_snapshot is None
+        ):
+            return item.model_copy(
+                update={
+                    "recipe_snapshot": await self._get_recipe_snapshot(item.recipe_uuid)
+                }
+            )
+        if (
+            item.item_type == MealItemType.INGREDIENT
+            and item.ingredient_uuid is not None
+        ):
             return await self._hydrate_ingredient_item(item)
         return item
 
     async def _input_to_item(self, item: MealItemInput, position: int) -> MealItem:
         target_position = item.position if item.position is not None else position
         snapshot = item.recipe_snapshot
-        if item.item_type == MealItemType.RECIPE and snapshot is None and item.recipe_uuid is not None:
+        if (
+            item.item_type == MealItemType.RECIPE
+            and snapshot is None
+            and item.recipe_uuid is not None
+        ):
             snapshot = await self._get_recipe_snapshot(item.recipe_uuid)
         ingredient_name = item.ingredient_name
         ingredient_unit = item.ingredient_unit
         if item.item_type == MealItemType.INGREDIENT:
             if item.ingredient_uuid is None:
-                raise InvalidMealPlanOperation("ingredient item requires ingredient_uuid")
+                raise InvalidMealPlanOperation(
+                    "ingredient item requires ingredient_uuid"
+                )
             ingredient = await self._get_ingredient_snapshot(item.ingredient_uuid)
             ingredient_name = ingredient.name
             ingredient_unit = ingredient.unit or ingredient_unit
@@ -2252,7 +2590,9 @@ class MealPlanService(BaseService[MealPlan]):
         return MealItem.model_validate(payload)
 
     @staticmethod
-    def _item_headcount(item: MealItem, slot_headcount: int | None, fallback: int) -> int:
+    def _item_headcount(
+        item: MealItem, slot_headcount: int | None, fallback: int
+    ) -> int:
         if item.headcount is not None:
             return item.headcount
         if slot_headcount is not None and slot_headcount > 0:
@@ -2266,7 +2606,8 @@ class MealPlanService(BaseService[MealPlan]):
         item_headcounts = [
             item.headcount
             for item in slot.items
-            if item.item_type in (MealItemType.RECIPE, MealItemType.INGREDIENT) and item.headcount is not None
+            if item.item_type in (MealItemType.RECIPE, MealItemType.INGREDIENT)
+            and item.headcount is not None
         ]
         if not item_headcounts:
             return 0
@@ -2284,7 +2625,9 @@ class MealPlanService(BaseService[MealPlan]):
             if existing.uuid == item_uuid:
                 found = True
                 replacement = await self._input_to_item(
-                    item_input.model_copy(update={"uuid": item_uuid, "position": existing.position}),
+                    item_input.model_copy(
+                        update={"uuid": item_uuid, "position": existing.position}
+                    ),
                     existing.position,
                 )
                 result.append(replacement)
@@ -2325,17 +2668,37 @@ class MealPlanService(BaseService[MealPlan]):
             slot = slot.model_copy(update={"items": [*slot.items, item]})
         elif operation.op == "update_item":
             if operation.item_uuid is None or operation.item is None:
-                raise InvalidMealPlanOperation("update_item requires item_uuid and item")
+                raise InvalidMealPlanOperation(
+                    "update_item requires item_uuid and item"
+                )
             self._assert_item_headcount(operation.item, slot)
-            slot = slot.model_copy(update={"items": await self._replace_item(slot.items, operation.item_uuid, operation.item)})
+            slot = slot.model_copy(
+                update={
+                    "items": await self._replace_item(
+                        slot.items, operation.item_uuid, operation.item
+                    )
+                }
+            )
         elif operation.op == "remove_item":
             if operation.item_uuid is None:
                 raise InvalidMealPlanOperation("remove_item requires item_uuid")
-            slot = slot.model_copy(update={"items": self._renumber([item for item in slot.items if item.uuid != operation.item_uuid])})
+            slot = slot.model_copy(
+                update={
+                    "items": self._renumber(
+                        [
+                            item
+                            for item in slot.items
+                            if item.uuid != operation.item_uuid
+                        ]
+                    )
+                }
+            )
         elif operation.op == "reorder_items":
             if operation.new_positions is None:
                 raise InvalidMealPlanOperation("reorder_items requires new_positions")
-            slot = slot.model_copy(update={"items": self._reorder(slot.items, operation.new_positions)})
+            slot = slot.model_copy(
+                update={"items": self._reorder(slot.items, operation.new_positions)}
+            )
         elif operation.op == "set_preparation_progress":
             if operation.item_uuid is None or operation.preparation_progress is None:
                 raise InvalidMealPlanOperation(
@@ -2349,8 +2712,14 @@ class MealPlanService(BaseService[MealPlan]):
                     continue
                 found = True
                 if item.item_type != MealItemType.RECIPE:
-                    raise InvalidMealPlanOperation("preparation progress is only available for recipe items")
-                updated_items.append(item.model_copy(update={"preparation_progress": operation.preparation_progress}))
+                    raise InvalidMealPlanOperation(
+                        "preparation progress is only available for recipe items"
+                    )
+                updated_items.append(
+                    item.model_copy(
+                        update={"preparation_progress": operation.preparation_progress}
+                    )
+                )
             if not found:
                 raise InvalidMealPlanOperation(f"item {operation.item_uuid} not found")
             slot = slot.model_copy(update={"items": updated_items})
@@ -2362,7 +2731,9 @@ class MealPlanService(BaseService[MealPlan]):
             raise InvalidMealPlanOperation("Recipe client is not configured")
         return await self._recipe_client.get_recipe_snapshot(recipe_uuid)
 
-    async def _get_ingredient_snapshot(self, ingredient_uuid: UUID) -> IngredientSnapshot:
+    async def _get_ingredient_snapshot(
+        self, ingredient_uuid: UUID
+    ) -> IngredientSnapshot:
         if self._recipe_client is None:
             raise InvalidMealPlanOperation("Recipe client is not configured")
         return await self._recipe_client.get_ingredient_snapshot(ingredient_uuid)
@@ -2403,7 +2774,11 @@ class MealPlanService(BaseService[MealPlan]):
             try:
                 status = await status_for(item.recipe_uuid)
                 current_version = status.get("version")
-                snapshot_version = item.recipe_snapshot.recipe_version if item.recipe_snapshot else None
+                snapshot_version = (
+                    item.recipe_snapshot.recipe_version
+                    if item.recipe_snapshot
+                    else None
+                )
                 return item.model_copy(
                     update={
                         "recipe_status": status.get("status"),
@@ -2415,7 +2790,9 @@ class MealPlanService(BaseService[MealPlan]):
                     },
                 )
             except Exception:
-                return item.model_copy(update={"recipe_status": "unknown", "recipe_modified": False})
+                return item.model_copy(
+                    update={"recipe_status": "unknown", "recipe_modified": False}
+                )
 
         async def enrich_slot(slot: MealSlot) -> MealSlot:
             items = await asyncio.gather(*(enrich_item(item) for item in slot.items))
@@ -2426,21 +2803,27 @@ class MealPlanService(BaseService[MealPlan]):
 
     @staticmethod
     def _with_snapshot_stale_warnings(plan: MealPlan) -> MealPlan:
-        warnings = [warning for warning in plan.preparation_warnings if warning.code != "recipe_snapshot_stale"]
+        warnings = [
+            warning
+            for warning in plan.preparation_warnings
+            if warning.code != "recipe_snapshot_stale"
+        ]
         for slot in plan.slots:
             for item in slot.items:
                 if item.item_type != MealItemType.RECIPE or not item.recipe_modified:
                     continue
-                warnings.append(PreparationPlanningWarning(
-                    code="recipe_snapshot_stale",
-                    message=(
-                        f"La recette « {item.recipe_snapshot.title if item.recipe_snapshot else item.recipe_uuid} » "
-                        "a changé depuis le calcul des préparations. Rafraîchis son snapshot avant de recalculer."
-                    ),
-                    meal_plan_uuid=plan.uuid,
-                    source_meal_item_uuid=item.uuid,
-                    target_meal_at=item.service_at,
-                ))
+                warnings.append(
+                    PreparationPlanningWarning(
+                        code="recipe_snapshot_stale",
+                        message=(
+                            f"La recette « {item.recipe_snapshot.title if item.recipe_snapshot else item.recipe_uuid} » "
+                            "a changé depuis le calcul des préparations. Rafraîchis son snapshot avant de recalculer."
+                        ),
+                        meal_plan_uuid=plan.uuid,
+                        source_meal_item_uuid=item.uuid,
+                        target_meal_at=item.service_at,
+                    )
+                )
         return plan.model_copy(update={"preparation_warnings": warnings})
 
     async def _get_existing(self, uuid: UUID) -> MealPlan:
@@ -2449,7 +2832,9 @@ class MealPlanService(BaseService[MealPlan]):
             raise MealPlanNotFound(f"MealPlan {uuid} not found")
         return existing
 
-    async def _get_existing_school_vacation_period(self, uuid: UUID) -> SchoolVacationPeriod:
+    async def _get_existing_school_vacation_period(
+        self, uuid: UUID
+    ) -> SchoolVacationPeriod:
         if self._school_vacation_period_repo is None:
             raise SchoolVacationPeriodNotFound(f"SchoolVacationPeriod {uuid} not found")
         existing = await self._school_vacation_period_repo.read(_repository_uuid(uuid))
@@ -2481,7 +2866,9 @@ class MealPlanService(BaseService[MealPlan]):
     ) -> MemberMealRoutine:
         await self._get_existing_household_member(routine.member_id)
         if routine.slot_code not in await self._meal_slot_codes():
-            raise InvalidMealPlanOperation("member routine references an undeclared meal slot")
+            raise InvalidMealPlanOperation(
+                "member routine references an undeclared meal slot"
+            )
 
         if routine.source_type == MemberRoutineSourceType.RECIPE:
             if routine.recipe_uuid is None:
@@ -2489,13 +2876,17 @@ class MealPlanService(BaseService[MealPlan]):
             snapshot = routine.recipe_snapshot
             if refresh_source or snapshot is None:
                 snapshot = await self._get_recipe_snapshot(routine.recipe_uuid)
-            normalized = routine.model_copy(update={"recipe_snapshot": snapshot, "ingredients": []})
+            normalized = routine.model_copy(
+                update={"recipe_snapshot": snapshot, "ingredients": []}
+            )
             return MemberMealRoutine.model_validate(normalized.model_dump())
 
         ingredients: list[MemberRoutineIngredient] = []
         for ingredient in routine.ingredients:
             if refresh_source or ingredient.name is None:
-                ingredient_snapshot = await self._get_ingredient_snapshot(ingredient.ingredient_uuid)
+                ingredient_snapshot = await self._get_ingredient_snapshot(
+                    ingredient.ingredient_uuid
+                )
                 ingredient = ingredient.model_copy(
                     update={
                         "name": ingredient_snapshot.name,
@@ -2531,7 +2922,9 @@ class MealPlanService(BaseService[MealPlan]):
         candidate: MemberMealRoutine,
     ) -> MemberMealRoutine:
         if candidate.source_type == MemberRoutineSourceType.RECIPE:
-            return candidate.model_copy(update={"recipe_snapshot": existing.recipe_snapshot})
+            return candidate.model_copy(
+                update={"recipe_snapshot": existing.recipe_snapshot}
+            )
         existing_by_uuid = {item.ingredient_uuid: item for item in existing.ingredients}
         ingredients = [
             item.model_copy(
@@ -2555,9 +2948,15 @@ class MealPlanService(BaseService[MealPlan]):
         if active_member_ids is None:
             return deduped_member_ids
 
-        unknown_member_ids = [member_id for member_id in deduped_member_ids if member_id not in active_member_ids]
+        unknown_member_ids = [
+            member_id
+            for member_id in deduped_member_ids
+            if member_id not in active_member_ids
+        ]
         if unknown_member_ids:
-            raise InvalidMealPlanOperation("slot member_ids contain unknown household members")
+            raise InvalidMealPlanOperation(
+                "slot member_ids contain unknown household members"
+            )
         return deduped_member_ids
 
     async def _normalize_household_schedule_rules(
@@ -2568,7 +2967,9 @@ class MealPlanService(BaseService[MealPlan]):
         active_member_ids = await self._active_household_member_ids()
         normalized_rules: list[HouseholdScheduleRule] = []
         for rule in rules:
-            updates: dict[str, object] = {"household_schedule_id": household_schedule_id}
+            updates: dict[str, object] = {
+                "household_schedule_id": household_schedule_id
+            }
             member_ids = list(dict.fromkeys(rule.member_ids))
             unknown_member_ids = [
                 member_id
@@ -2576,19 +2977,30 @@ class MealPlanService(BaseService[MealPlan]):
                 if active_member_ids is not None and member_id not in active_member_ids
             ]
             if unknown_member_ids:
-                raise InvalidMealPlanOperation("household schedule rule references unknown household members")
+                raise InvalidMealPlanOperation(
+                    "household schedule rule references unknown household members"
+                )
             updates["member_ids"] = member_ids
             updates["headcount"] = len(member_ids)
             normalized_rules.append(rule.model_copy(update=updates))
         return normalized_rules
 
-    async def _assert_household_schedule_rules_are_valid(self, rules: list[HouseholdScheduleRule]) -> None:
+    async def _assert_household_schedule_rules_are_valid(
+        self, rules: list[HouseholdScheduleRule]
+    ) -> None:
         slot_codes = set(await self._meal_slot_codes())
         seen: set[tuple[WeekParity, SchoolPeriodType, DayOfWeek, SlotCode]] = set()
         for rule in rules:
             if rule.meal_slot_code not in slot_codes:
-                raise InvalidMealPlanOperation("household schedule rule references an undeclared meal slot")
-            key = (rule.week_parity, rule.school_period_type, rule.day_of_week, rule.meal_slot_code)
+                raise InvalidMealPlanOperation(
+                    "household schedule rule references an undeclared meal slot"
+                )
+            key = (
+                rule.week_parity,
+                rule.school_period_type,
+                rule.day_of_week,
+                rule.meal_slot_code,
+            )
             if key in seen:
                 raise InvalidMealPlanOperation("duplicate household schedule rule")
             seen.add(key)
@@ -2599,17 +3011,26 @@ class MealPlanService(BaseService[MealPlan]):
         date_end: date,
         exclude_uuid: UUID | None = None,
     ) -> None:
-        conflicts = await self._meal_plan_repo.find_overlapping_confirmed(date_start, date_end, exclude_uuid)
+        conflicts = await self._meal_plan_repo.find_overlapping_confirmed(
+            date_start, date_end, exclude_uuid
+        )
         if conflicts:
             raise OverlapWithConfirmedPlan([conflict.uuid for conflict in conflicts])
 
     @staticmethod
     def _assert_version(
-        entity: MealPlan | TenantPreferences | HouseholdSchedule | SchoolVacationPeriod | HouseholdMember | MemberMealRoutine,
+        entity: MealPlan
+        | TenantPreferences
+        | HouseholdSchedule
+        | SchoolVacationPeriod
+        | HouseholdMember
+        | MemberMealRoutine,
         expected_version: int,
     ) -> None:
         if entity.version != expected_version:
-            raise VersionConflict(f"expected version {expected_version}, current version {entity.version}")
+            raise VersionConflict(
+                f"expected version {expected_version}, current version {entity.version}"
+            )
 
     @staticmethod
     def _assert_mutable(plan: MealPlan) -> None:
@@ -2622,28 +3043,38 @@ class MealPlanService(BaseService[MealPlan]):
             raise InvalidMealPlanOperation(f"slot {slot_date} outside plan period")
 
     @staticmethod
-    def _find_slot_index(slots: list[MealSlot], slot_date: date, slot_code: SlotCode) -> int:
+    def _find_slot_index(
+        slots: list[MealSlot], slot_date: date, slot_code: SlotCode
+    ) -> int:
         for index, slot in enumerate(slots):
             if slot.date == slot_date and slot.slot_code == slot_code:
                 return index
         raise InvalidMealPlanOperation(f"slot {slot_date} {slot_code} not found")
 
     @staticmethod
-    def _find_slot_index_or_none(slots: list[MealSlot], slot_date: date, slot_code: SlotCode) -> int | None:
+    def _find_slot_index_or_none(
+        slots: list[MealSlot], slot_date: date, slot_code: SlotCode
+    ) -> int | None:
         for index, slot in enumerate(slots):
             if slot.date == slot_date and slot.slot_code == slot_code:
                 return index
         return None
 
     @staticmethod
-    def _append_slot(slots: list[MealSlot], slot_date: date, slot_code: SlotCode) -> int:
+    def _append_slot(
+        slots: list[MealSlot], slot_date: date, slot_code: SlotCode
+    ) -> int:
         slots.append(MealSlot(date=slot_date, slot_code=slot_code, headcount=None))
         return len(slots) - 1
 
     @staticmethod
-    def _assert_global_slot_code(slot_code: SlotCode, slot_codes: tuple[SlotCode, ...]) -> None:
+    def _assert_global_slot_code(
+        slot_code: SlotCode, slot_codes: tuple[SlotCode, ...]
+    ) -> None:
         if slot_code not in slot_codes:
-            raise InvalidMealPlanOperation("slot_code must be declared globally before use")
+            raise InvalidMealPlanOperation(
+                "slot_code must be declared globally before use"
+            )
 
     @staticmethod
     def _assert_item_headcount(item: MealItemInput, slot: MealSlot) -> None:
@@ -2653,16 +3084,28 @@ class MealPlanService(BaseService[MealPlan]):
             return
         if slot.headcount is not None and slot.headcount > 0:
             return
-        raise InvalidMealPlanOperation("headcount is required when adding a recipe or ingredient")
+        raise InvalidMealPlanOperation(
+            "headcount is required when adding a recipe or ingredient"
+        )
 
     @staticmethod
     def _renumber(items: list[MealItem]) -> list[MealItem]:
-        return [item.model_copy(update={"position": index}) for index, item in enumerate(items)]
+        return [
+            item.model_copy(update={"position": index})
+            for index, item in enumerate(items)
+        ]
 
     @staticmethod
-    def _reorder(items: list[MealItem], new_positions: dict[UUID, int]) -> list[MealItem]:
+    def _reorder(
+        items: list[MealItem], new_positions: dict[UUID, int]
+    ) -> list[MealItem]:
         if {item.uuid for item in items} != set(new_positions):
-            raise InvalidMealPlanOperation("new_positions must reference all current items")
-        reordered = [item.model_copy(update={"position": new_positions[item.uuid]}) for item in items]
+            raise InvalidMealPlanOperation(
+                "new_positions must reference all current items"
+            )
+        reordered = [
+            item.model_copy(update={"position": new_positions[item.uuid]})
+            for item in items
+        ]
         reordered.sort(key=lambda item: item.position)
         return MealPlanService._renumber(reordered)

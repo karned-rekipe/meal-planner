@@ -13,4 +13,3 @@ def register_tools(mcp: fastmcp.FastMCP, arclith: Arclith) -> None:
     purge_registry.register("meal_plans", service.purge)
     MealPlanMCP(service, logger, mcp)
     AdminMCP(purge_registry, logger, mcp)
-

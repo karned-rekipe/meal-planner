@@ -7,6 +7,7 @@
 
 Probe server starts on :9010.
 """
+
 from __future__ import annotations
 
 import os
@@ -18,6 +19,11 @@ import adapters.input.fastmcp.register as tools_module
 import adapters.input.fastmcp.resources as resources_module
 from adapters.input.fastmcp.authorization import build_mcp_auth_provider
 from adapters.input.fastapi.register import register_routers
+from adapters.input.fastapi.security import (
+    api_documentation_kwargs,
+    validate_security_mode,
+)
+from adapters.input.fastapi.surface_policy import validate_surface_policy
 from arclith import Arclith
 from infrastructure.logging_setup import setup_logging
 
@@ -29,61 +35,67 @@ _VALID_MODES = {"api", "mcp_http", "mcp_sse", "all"}
 MODE = os.getenv("MODE", "all")
 
 if MODE not in _VALID_MODES:
-  _logger.error(f"MODE invalide: {MODE!r} — valeurs acceptées: {sorted(_VALID_MODES)}")
-  sys.exit(1)
+    _logger.error(
+        f"MODE invalide: {MODE!r} — valeurs acceptées: {sorted(_VALID_MODES)}"
+    )
+    sys.exit(1)
 
 arclith = Arclith(_CONFIG)
-app = arclith.fastapi()
+validate_security_mode()
+app = arclith.fastapi(**api_documentation_kwargs(arclith.config.api.host))
 register_routers(app, arclith)
+validate_surface_policy(app)
 
 
 def build_mcp_server(transport: str):
-  auth = build_mcp_auth_provider()
-  if auth is None:
-    _logger.warning("MCP OAuth authentication disabled by REKIPE_AUTH_DISABLED")
-  mcp = arclith.fastmcp(f"{SERVICE_NAME} ({transport})", auth=auth)
-  tools_module.register_tools(mcp, arclith)
-  prompts_module.register_prompts(mcp, arclith)
-  resources_module.register_resources(mcp, arclith)
-  arclith.instrument_mcp(mcp)
-  return mcp
+    auth = build_mcp_auth_provider()
+    if auth is None:
+        _logger.warning("MCP OAuth authentication disabled by REKIPE_AUTH_DISABLED")
+    mcp = arclith.fastmcp(f"{SERVICE_NAME} ({transport})", auth=auth)
+    tools_module.register_tools(mcp, arclith)
+    prompts_module.register_prompts(mcp, arclith)
+    resources_module.register_resources(mcp, arclith)
+    arclith.instrument_mcp(mcp)
+    return mcp
 
 
 def _make_api_runner():
-  def _run() -> None:
-    arclith.run_api("main:app")
+    def _run() -> None:
+        arclith.run_api("main:app")
 
-  return _run
+    return _run
 
 
 def _make_mcp_runner(transport: str):
-  mcp = build_mcp_server(transport)
+    mcp = build_mcp_server(transport)
 
-  match transport:
-    case "mcp_http":
-      def _run() -> None:
-        arclith.run_mcp_http(mcp)
-    case "mcp_sse":
-      def _run() -> None:
-        arclith.run_mcp_sse(mcp)
-    case _:
-      raise ValueError(f"Unknown MCP transport: {transport}")
+    match transport:
+        case "mcp_http":
 
-  return _run
+            def _run() -> None:
+                arclith.run_mcp_http(mcp)
+        case "mcp_sse":
+
+            def _run() -> None:
+                arclith.run_mcp_sse(mcp)
+        case _:
+            raise ValueError(f"Unknown MCP transport: {transport}")
+
+    return _run
 
 
 if __name__ == "__main__":
-  _logger.info("🚀 Starting", service=SERVICE_NAME, mode=MODE)
+    _logger.info("🚀 Starting", service=SERVICE_NAME, mode=MODE)
 
-  match MODE:
-    case "api":
-      arclith.run_with_probes(_make_api_runner(), transports=["api"])
-    case "mcp_http" | "mcp_sse":
-      arclith.run_with_probes(_make_mcp_runner(MODE), transports=[MODE])
-    case "all":
-      _logger.info("🧩 MODE=all — API :8010 + MCP HTTP :8011 + probes :9010")
-      arclith.run_with_probes(
-        _make_api_runner(),
-        _make_mcp_runner("mcp_http"),
-        transports=["api", "mcp_http"],
-      )
+    match MODE:
+        case "api":
+            arclith.run_with_probes(_make_api_runner(), transports=["api"])
+        case "mcp_http" | "mcp_sse":
+            arclith.run_with_probes(_make_mcp_runner(MODE), transports=[MODE])
+        case "all":
+            _logger.info("🧩 MODE=all — API :8010 + MCP HTTP :8011 + probes :9010")
+            arclith.run_with_probes(
+                _make_api_runner(),
+                _make_mcp_runner("mcp_http"),
+                transports=["api", "mcp_http"],
+            )

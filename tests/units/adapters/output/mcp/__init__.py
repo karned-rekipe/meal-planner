@@ -1,0 +1,1 @@
+"""MCP output adapter tests."""

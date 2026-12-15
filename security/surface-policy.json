@@ -1,0 +1,549 @@
+{
+  "schema_version": 1,
+  "service": "meal-planner",
+  "default": "deny",
+  "operations": [
+    {
+      "operation_id": "purge_all_admin_purge_delete",
+      "method": "DELETE",
+      "path": "/admin/purge",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "admin:write",
+      "roles": [
+        "admin"
+      ]
+    },
+    {
+      "operation_id": "list_household_members_v1_household_members__get",
+      "method": "GET",
+      "path": "/v1/household-members/",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "content:read",
+      "roles": [
+        "admin",
+        "member",
+        "child",
+        "guest"
+      ]
+    },
+    {
+      "operation_id": "create_household_member_v1_household_members__post",
+      "method": "POST",
+      "path": "/v1/household-members/",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "planning:write",
+      "roles": [
+        "admin",
+        "member"
+      ]
+    },
+    {
+      "operation_id": "delete_household_member_v1_household_members__uuid__delete",
+      "method": "DELETE",
+      "path": "/v1/household-members/{uuid}",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "planning:write",
+      "roles": [
+        "admin",
+        "member"
+      ]
+    },
+    {
+      "operation_id": "update_household_member_v1_household_members__uuid__put",
+      "method": "PUT",
+      "path": "/v1/household-members/{uuid}",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "planning:write",
+      "roles": [
+        "admin",
+        "member"
+      ]
+    },
+    {
+      "operation_id": "update_household_member_avatar_v1_household_members__uuid__avatar_put",
+      "method": "PUT",
+      "path": "/v1/household-members/{uuid}/avatar",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "planning:write",
+      "roles": [
+        "admin",
+        "member"
+      ]
+    },
+    {
+      "operation_id": "link_household_membership_v1_household_members__uuid__membership_link_put",
+      "method": "PUT",
+      "path": "/v1/household-members/{uuid}/membership-link",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "membership-link:admin",
+      "roles": [
+        "admin"
+      ]
+    },
+    {
+      "operation_id": "get_household_schedule_v1_household_schedule__get",
+      "method": "GET",
+      "path": "/v1/household-schedule/",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "content:read",
+      "roles": [
+        "admin",
+        "member",
+        "child",
+        "guest"
+      ]
+    },
+    {
+      "operation_id": "update_household_schedule_v1_household_schedule__put",
+      "method": "PUT",
+      "path": "/v1/household-schedule/",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "planning:write",
+      "roles": [
+        "admin",
+        "member"
+      ]
+    },
+    {
+      "operation_id": "update_household_school_zone_v1_household_schedule_school_zone_put",
+      "method": "PUT",
+      "path": "/v1/household-schedule/school-zone",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "planning:write",
+      "roles": [
+        "admin",
+        "member"
+      ]
+    },
+    {
+      "operation_id": "list_meal_plans_v1_meal_plans__get",
+      "method": "GET",
+      "path": "/v1/meal-plans/",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "content:read",
+      "roles": [
+        "admin",
+        "member",
+        "child",
+        "guest"
+      ]
+    },
+    {
+      "operation_id": "create_meal_plan_v1_meal_plans__post",
+      "method": "POST",
+      "path": "/v1/meal-plans/",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "planning:write",
+      "roles": [
+        "admin",
+        "member"
+      ]
+    },
+    {
+      "operation_id": "get_calendar_v1_meal_plans_calendar_get",
+      "method": "GET",
+      "path": "/v1/meal-plans/calendar",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "content:read",
+      "roles": [
+        "admin",
+        "member",
+        "child",
+        "guest"
+      ]
+    },
+    {
+      "operation_id": "patch_calendar_v1_meal_plans_calendar_patch",
+      "method": "PATCH",
+      "path": "/v1/meal-plans/calendar",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "planning:write",
+      "roles": [
+        "admin",
+        "member"
+      ]
+    },
+    {
+      "operation_id": "calendar_shopping_projection_v1_meal_plans_calendar_shopping_projection_get",
+      "method": "GET",
+      "path": "/v1/meal-plans/calendar/shopping-projection",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "content:read",
+      "roles": [
+        "admin",
+        "member",
+        "child",
+        "guest"
+      ]
+    },
+    {
+      "operation_id": "delete_meal_plan_v1_meal_plans__uuid__delete",
+      "method": "DELETE",
+      "path": "/v1/meal-plans/{uuid}",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "planning:write",
+      "roles": [
+        "admin",
+        "member"
+      ]
+    },
+    {
+      "operation_id": "get_meal_plan_v1_meal_plans__uuid__get",
+      "method": "GET",
+      "path": "/v1/meal-plans/{uuid}",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "content:read",
+      "roles": [
+        "admin",
+        "member",
+        "child",
+        "guest"
+      ]
+    },
+    {
+      "operation_id": "patch_meal_plan_v1_meal_plans__uuid__patch",
+      "method": "PATCH",
+      "path": "/v1/meal-plans/{uuid}",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "planning:write",
+      "roles": [
+        "admin",
+        "member"
+      ]
+    },
+    {
+      "operation_id": "update_meal_plan_v1_meal_plans__uuid__put",
+      "method": "PUT",
+      "path": "/v1/meal-plans/{uuid}",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "planning:write",
+      "roles": [
+        "admin",
+        "member"
+      ]
+    },
+    {
+      "operation_id": "refresh_snapshots_v1_meal_plans__uuid__refresh_snapshots_post",
+      "method": "POST",
+      "path": "/v1/meal-plans/{uuid}/refresh-snapshots",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "planning:write",
+      "roles": [
+        "admin",
+        "member"
+      ]
+    },
+    {
+      "operation_id": "shopping_projection_v1_meal_plans__uuid__shopping_projection_get",
+      "method": "GET",
+      "path": "/v1/meal-plans/{uuid}/shopping-projection",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "content:read",
+      "roles": [
+        "admin",
+        "member",
+        "child",
+        "guest"
+      ]
+    },
+    {
+      "operation_id": "transition_meal_plan_v1_meal_plans__uuid__transitions_post",
+      "method": "POST",
+      "path": "/v1/meal-plans/{uuid}/transitions",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "planning:write",
+      "roles": [
+        "admin",
+        "member"
+      ]
+    },
+    {
+      "operation_id": "list_member_meal_routines_v1_member_meal_routines__get",
+      "method": "GET",
+      "path": "/v1/member-meal-routines/",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "content:read",
+      "roles": [
+        "admin",
+        "member",
+        "child",
+        "guest"
+      ]
+    },
+    {
+      "operation_id": "create_member_meal_routine_v1_member_meal_routines__post",
+      "method": "POST",
+      "path": "/v1/member-meal-routines/",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "planning:write",
+      "roles": [
+        "admin",
+        "member"
+      ]
+    },
+    {
+      "operation_id": "delete_member_meal_routine_v1_member_meal_routines__uuid__delete",
+      "method": "DELETE",
+      "path": "/v1/member-meal-routines/{uuid}",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "planning:write",
+      "roles": [
+        "admin",
+        "member"
+      ]
+    },
+    {
+      "operation_id": "get_member_meal_routine_v1_member_meal_routines__uuid__get",
+      "method": "GET",
+      "path": "/v1/member-meal-routines/{uuid}",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "content:read",
+      "roles": [
+        "admin",
+        "member",
+        "child",
+        "guest"
+      ]
+    },
+    {
+      "operation_id": "update_member_meal_routine_v1_member_meal_routines__uuid__put",
+      "method": "PUT",
+      "path": "/v1/member-meal-routines/{uuid}",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "planning:write",
+      "roles": [
+        "admin",
+        "member"
+      ]
+    },
+    {
+      "operation_id": "skip_member_routine_occurrence_v1_member_meal_routines__uuid__exceptions_post",
+      "method": "POST",
+      "path": "/v1/member-meal-routines/{uuid}/exceptions",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "planning:write",
+      "roles": [
+        "admin",
+        "member"
+      ]
+    },
+    {
+      "operation_id": "restore_member_routine_occurrence_v1_member_meal_routines__uuid__exceptions__occurrence_date__delete",
+      "method": "DELETE",
+      "path": "/v1/member-meal-routines/{uuid}/exceptions/{occurrence_date}",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "planning:write",
+      "roles": [
+        "admin",
+        "member"
+      ]
+    },
+    {
+      "operation_id": "preview_member_meal_routine_v1_member_meal_routines__uuid__preview_get",
+      "method": "GET",
+      "path": "/v1/member-meal-routines/{uuid}/preview",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "content:read",
+      "roles": [
+        "admin",
+        "member",
+        "child",
+        "guest"
+      ]
+    },
+    {
+      "operation_id": "refresh_member_meal_routine_source_v1_member_meal_routines__uuid__refresh_source_post",
+      "method": "POST",
+      "path": "/v1/member-meal-routines/{uuid}/refresh-source",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "planning:write",
+      "roles": [
+        "admin",
+        "member"
+      ]
+    },
+    {
+      "operation_id": "list_tasks_v1_preparation_tasks__get",
+      "method": "GET",
+      "path": "/v1/preparation-tasks/",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "content:read",
+      "roles": [
+        "admin",
+        "member",
+        "child",
+        "guest"
+      ]
+    },
+    {
+      "operation_id": "preview_v1_preparation_tasks_preview_post",
+      "method": "POST",
+      "path": "/v1/preparation-tasks/preview",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "planning:write",
+      "roles": [
+        "admin",
+        "member"
+      ]
+    },
+    {
+      "operation_id": "reconcile_v1_preparation_tasks_reconcile__plan_uuid__post",
+      "method": "POST",
+      "path": "/v1/preparation-tasks/reconcile/{plan_uuid}",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "planning:write",
+      "roles": [
+        "admin",
+        "member"
+      ]
+    },
+    {
+      "operation_id": "list_warnings_v1_preparation_tasks_warnings_get",
+      "method": "GET",
+      "path": "/v1/preparation-tasks/warnings",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "content:read",
+      "roles": [
+        "admin",
+        "member",
+        "child",
+        "guest"
+      ]
+    },
+    {
+      "operation_id": "update_task_v1_preparation_tasks__uuid__patch",
+      "method": "PATCH",
+      "path": "/v1/preparation-tasks/{uuid}",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "planning:write",
+      "roles": [
+        "admin",
+        "member"
+      ]
+    },
+    {
+      "operation_id": "list_school_vacation_periods_v1_school_vacation_periods__get",
+      "method": "GET",
+      "path": "/v1/school-vacation-periods/",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "content:read",
+      "roles": [
+        "admin",
+        "member",
+        "child",
+        "guest"
+      ]
+    },
+    {
+      "operation_id": "create_school_vacation_period_v1_school_vacation_periods__post",
+      "method": "POST",
+      "path": "/v1/school-vacation-periods/",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "planning:write",
+      "roles": [
+        "admin",
+        "member"
+      ]
+    },
+    {
+      "operation_id": "sync_official_school_vacation_periods_v1_school_vacation_periods_sync_official_post",
+      "method": "POST",
+      "path": "/v1/school-vacation-periods/sync-official",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "planning:write",
+      "roles": [
+        "admin",
+        "member"
+      ]
+    },
+    {
+      "operation_id": "delete_school_vacation_period_v1_school_vacation_periods__uuid__delete",
+      "method": "DELETE",
+      "path": "/v1/school-vacation-periods/{uuid}",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "planning:write",
+      "roles": [
+        "admin",
+        "member"
+      ]
+    },
+    {
+      "operation_id": "update_school_vacation_period_v1_school_vacation_periods__uuid__put",
+      "method": "PUT",
+      "path": "/v1/school-vacation-periods/{uuid}",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "planning:write",
+      "roles": [
+        "admin",
+        "member"
+      ]
+    },
+    {
+      "operation_id": "get_preferences_v1_tenant_preferences__get",
+      "method": "GET",
+      "path": "/v1/tenant-preferences/",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "content:read",
+      "roles": [
+        "admin",
+        "member",
+        "child",
+        "guest"
+      ]
+    },
+    {
+      "operation_id": "update_preferences_v1_tenant_preferences__put",
+      "method": "PUT",
+      "path": "/v1/tenant-preferences/",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "planning:write",
+      "roles": [
+        "admin",
+        "member"
+      ]
+    }
+  ]
+}

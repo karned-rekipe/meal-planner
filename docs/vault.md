@@ -173,7 +173,7 @@ tenant:
   vault_addr: http://127.0.0.1:5991
   vault_mount: kv
   vault_path_prefix: rekipe/tenants   # → rekipe/tenants/{tenant_id}
-  tenant_claim: sub                   # claim JWT qui porte le tenant_id
+  tenant_claim: rekipe_tenants       # claim versionné des memberships
 
 cache:
   backend: redis          # redis recommandé en prod pour partager le cache entre workers

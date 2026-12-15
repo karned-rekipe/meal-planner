@@ -16,9 +16,18 @@ from adapters.input.schemas.meal_plan_schema import (
     PreparationTaskUpdateSchema,
 )
 from application.services.meal_plan_service import MealPlanService
-from arclith.adapters.input.schemas.response_wrapper import ApiResponse, success_response
+from arclith.adapters.input.schemas.response_wrapper import (
+    ApiResponse,
+    success_response,
+)
 from arclith.domain.ports.logger import Logger
-from domain.exceptions import InvalidMealPlanOperation, MealPlanNotFound, RecipeNotEligible, RecipeNotFound, VersionConflict
+from domain.exceptions import (
+    InvalidMealPlanOperation,
+    MealPlanNotFound,
+    RecipeNotEligible,
+    RecipeNotFound,
+    VersionConflict,
+)
 from domain.models.preparation_task import PreparationTaskStatus
 
 
@@ -72,23 +81,36 @@ class PreparationTaskRouter:
         status: PreparationTaskStatus | None = Query(None),
     ) -> ApiResponse[list[PreparationTaskSchema]]:
         if date_from is not None and date_to is not None and date_to < date_from:
-            raise HTTPException(status_code=422, detail="date_to must be greater than or equal to date_from")
+            raise HTTPException(
+                status_code=422,
+                detail="date_to must be greater than or equal to date_from",
+            )
         records = await self._service.list_preparation_tasks(
             date_from=date_from,
             date_to=date_to,
             status=status,
         )
-        return success_response([
-            PreparationTaskSchema.model_validate({
-                **task.model_dump(),
-                "plan_version": plan_version,
-            })
-            for task, plan_version in records
-        ])
+        return success_response(
+            [
+                PreparationTaskSchema.model_validate(
+                    {
+                        **task.model_dump(),
+                        "plan_version": plan_version,
+                    }
+                )
+                for task, plan_version in records
+            ]
+        )
 
-    async def preview(self, payload: PreparationPreviewRequestSchema) -> ApiResponse[PreparationPreviewSchema]:
+    async def preview(
+        self, payload: PreparationPreviewRequestSchema
+    ) -> ApiResponse[PreparationPreviewSchema]:
         try:
-            service_at, tasks, warnings = await self._service.preview_recipe_preparation(
+            (
+                service_at,
+                tasks,
+                warnings,
+            ) = await self._service.preview_recipe_preparation(
                 recipe_uuid=UUID(str(payload.recipe_uuid)),
                 slot_date=payload.slot_date,
                 slot_code=payload.slot_code,
@@ -97,17 +119,26 @@ class PreparationTaskRouter:
             )
         except (InvalidMealPlanOperation, RecipeNotFound, RecipeNotEligible) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return success_response(PreparationPreviewSchema(
-            service_at=service_at,
-            tasks=[PreparationTaskSchema.model_validate(task) for task in tasks],
-            warnings=[PreparationPlanningWarningSchema.model_validate(warning) for warning in warnings],
-        ))
+        return success_response(
+            PreparationPreviewSchema(
+                service_at=service_at,
+                tasks=[PreparationTaskSchema.model_validate(task) for task in tasks],
+                warnings=[
+                    PreparationPlanningWarningSchema.model_validate(warning)
+                    for warning in warnings
+                ],
+            )
+        )
 
-    async def list_warnings(self) -> ApiResponse[list[PreparationPlanningWarningSchema]]:
-        return success_response([
-            PreparationPlanningWarningSchema.model_validate(warning)
-            for warning in await self._service.list_preparation_warnings()
-        ])
+    async def list_warnings(
+        self,
+    ) -> ApiResponse[list[PreparationPlanningWarningSchema]]:
+        return success_response(
+            [
+                PreparationPlanningWarningSchema.model_validate(warning)
+                for warning in await self._service.list_preparation_warnings()
+            ]
+        )
 
     async def update_task(
         self,
@@ -132,10 +163,14 @@ class PreparationTaskRouter:
         except InvalidMealPlanOperation as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         response.headers["ETag"] = MealPlanRouter._etag(plan_version)
-        return success_response(PreparationTaskSchema.model_validate({
-            **task.model_dump(),
-            "plan_version": plan_version,
-        }))
+        return success_response(
+            PreparationTaskSchema.model_validate(
+                {
+                    **task.model_dump(),
+                    "plan_version": plan_version,
+                }
+            )
+        )
 
     async def reconcile(
         self,
@@ -145,7 +180,9 @@ class PreparationTaskRouter:
     ) -> ApiResponse[MealPlanSchema]:
         expected_version = MealPlanRouter._parse_if_match(if_match)
         try:
-            plan = await self._service.reconcile_preparation_tasks(UUID(str(plan_uuid)), expected_version)
+            plan = await self._service.reconcile_preparation_tasks(
+                UUID(str(plan_uuid)), expected_version
+            )
         except VersionConflict as exc:
             raise HTTPException(status_code=412, detail=str(exc)) from exc
         except MealPlanNotFound as exc:
@@ -153,4 +190,6 @@ class PreparationTaskRouter:
         except InvalidMealPlanOperation as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         response.headers["ETag"] = MealPlanRouter._etag(plan.version)
-        return success_response(MealPlanSchema.model_validate(plan, from_attributes=True))
+        return success_response(
+            MealPlanSchema.model_validate(plan, from_attributes=True)
+        )

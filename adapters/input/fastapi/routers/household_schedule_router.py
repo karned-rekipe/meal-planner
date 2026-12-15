@@ -17,7 +17,10 @@ from adapters.input.schemas.household_schedule_schema import (
     household_schedule_to_schema,
 )
 from application.services.meal_plan_service import MealPlanService
-from arclith.adapters.input.schemas.response_wrapper import ApiResponse, success_response
+from arclith.adapters.input.schemas.response_wrapper import (
+    ApiResponse,
+    success_response,
+)
 from arclith.domain.ports.logger import Logger
 from domain.exceptions import (
     InvalidMealPlanOperation,
@@ -31,7 +34,9 @@ class HouseholdScheduleRouter:
     def __init__(self, service: MealPlanService, logger: Logger) -> None:
         self._service = service
         self._logger = logger
-        self.router = APIRouter(tags=["household-schedule"], dependencies=[Depends(inject_tenant_uri)])
+        self.router = APIRouter(
+            tags=["household-schedule"], dependencies=[Depends(inject_tenant_uri)]
+        )
         self._register_routes()
 
     def _register_routes(self) -> None:
@@ -95,7 +100,9 @@ class HouseholdScheduleRouter:
     def _to_uuid6(uuid: StdUUID) -> UUID:
         return UUID(str(uuid))
 
-    async def get_household_schedule(self, response: Response) -> ApiResponse[HouseholdScheduleSchema]:
+    async def get_household_schedule(
+        self, response: Response
+    ) -> ApiResponse[HouseholdScheduleSchema]:
         schedule, rules = await self._service.get_household_schedule()
         response.headers["ETag"] = MealPlanRouter._etag(schedule.version)
         return success_response(household_schedule_to_schema(schedule, rules))
@@ -137,12 +144,16 @@ class HouseholdScheduleRouter:
         response.headers["ETag"] = MealPlanRouter._etag(schedule.version)
         return success_response(household_schedule_to_schema(schedule, rules))
 
-    async def list_school_vacation_periods(self) -> ApiResponse[list[SchoolVacationPeriodSchema]]:
+    async def list_school_vacation_periods(
+        self,
+    ) -> ApiResponse[list[SchoolVacationPeriodSchema]]:
         periods = await self._service.list_school_vacation_periods()
-        return success_response([
-            SchoolVacationPeriodSchema.model_validate(period, from_attributes=True)
-            for period in periods
-        ])
+        return success_response(
+            [
+                SchoolVacationPeriodSchema.model_validate(period, from_attributes=True)
+                for period in periods
+            ]
+        )
 
     async def create_school_vacation_period(
         self,
@@ -151,19 +162,27 @@ class HouseholdScheduleRouter:
     ) -> ApiResponse[SchoolVacationPeriodSchema]:
         result = await self._service.create_school_vacation_period(payload.to_domain())
         response.headers["ETag"] = MealPlanRouter._etag(result.version)
-        return success_response(SchoolVacationPeriodSchema.model_validate(result, from_attributes=True))
+        return success_response(
+            SchoolVacationPeriodSchema.model_validate(result, from_attributes=True)
+        )
 
     async def sync_official_school_vacation_periods(
         self,
         payload: SchoolVacationCalendarSyncSchema,
     ) -> ApiResponse[SchoolVacationCalendarSyncResultSchema]:
         try:
-            zone, date_start, date_end, created, updated, deleted, periods = (
-                await self._service.sync_official_school_vacation_periods(
-                    payload.school_zone,
-                    payload.date_start,
-                    payload.date_end,
-                )
+            (
+                zone,
+                date_start,
+                date_end,
+                created,
+                updated,
+                deleted,
+                periods,
+            ) = await self._service.sync_official_school_vacation_periods(
+                payload.school_zone,
+                payload.date_start,
+                payload.date_end,
             )
         except (InvalidMealPlanOperation, SchoolVacationCalendarUnavailable) as exc:
             raise self._to_http_exception(exc) from exc
@@ -176,7 +195,9 @@ class HouseholdScheduleRouter:
                 updated=updated,
                 deleted=deleted,
                 periods=[
-                    SchoolVacationPeriodSchema.model_validate(period, from_attributes=True)
+                    SchoolVacationPeriodSchema.model_validate(
+                        period, from_attributes=True
+                    )
                     for period in periods
                 ],
             )
@@ -199,7 +220,9 @@ class HouseholdScheduleRouter:
         except (SchoolVacationPeriodNotFound, VersionConflict) as exc:
             raise self._to_http_exception(exc) from exc
         response.headers["ETag"] = MealPlanRouter._etag(result.version)
-        return success_response(SchoolVacationPeriodSchema.model_validate(result, from_attributes=True))
+        return success_response(
+            SchoolVacationPeriodSchema.model_validate(result, from_attributes=True)
+        )
 
     async def delete_school_vacation_period(
         self,
@@ -208,7 +231,9 @@ class HouseholdScheduleRouter:
     ) -> None:
         expected_version = MealPlanRouter._parse_if_match(if_match)
         try:
-            await self._service.delete_school_vacation_period(self._to_uuid6(uuid), expected_version)
+            await self._service.delete_school_vacation_period(
+                self._to_uuid6(uuid), expected_version
+            )
         except (SchoolVacationPeriodNotFound, VersionConflict) as exc:
             raise self._to_http_exception(exc) from exc
 
@@ -222,4 +247,6 @@ class HouseholdScheduleRouter:
             return HTTPException(status_code=422, detail=str(exc))
         if isinstance(exc, SchoolVacationCalendarUnavailable):
             return HTTPException(status_code=502, detail=str(exc))
-        return HTTPException(status_code=500, detail="Unexpected household schedule error")
+        return HTTPException(
+            status_code=500, detail="Unexpected household schedule error"
+        )

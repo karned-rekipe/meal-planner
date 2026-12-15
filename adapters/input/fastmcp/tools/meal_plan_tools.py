@@ -54,7 +54,9 @@ from domain.models.preparation_task import PreparationTaskStatus
 
 
 class MealPlanMCP:
-    def __init__(self, service: MealPlanService, logger: Logger, mcp: fastmcp.FastMCP) -> None:
+    def __init__(
+        self, service: MealPlanService, logger: Logger, mcp: fastmcp.FastMCP
+    ) -> None:
         self._service = service
         self._logger = logger
         self._mcp = mcp
@@ -70,12 +72,16 @@ class MealPlanMCP:
         to_uuid6 = self._to_uuid6
 
         @self._mcp.tool
-        async def create_meal_plan(payload: MealPlanCreateSchema, ctx: fastmcp.Context | None = None) -> dict:
+        async def create_meal_plan(
+            payload: MealPlanCreateSchema, ctx: fastmcp.Context | None = None
+        ) -> dict:
             """Create a meal plan for a free date period."""
             await require_auth_mcp(ctx)
             await inject_tenant_uri(ctx)
             result = await service.create(meal_plan_create_payload_to_domain(payload))
-            logger.info("✅ MealPlan created via MCP", uuid=str(result.uuid), name=result.name)
+            logger.info(
+                "✅ MealPlan created via MCP", uuid=str(result.uuid), name=result.name
+            )
             return MealPlanSchema.model_validate(result).model_dump(mode="json")
 
         @self._mcp.tool
@@ -111,7 +117,9 @@ class MealPlanMCP:
                 limit=page_size,
             )
             return {
-                "data": [meal_plan_to_summary(item).model_dump(mode="json") for item in items],
+                "data": [
+                    meal_plan_to_summary(item).model_dump(mode="json") for item in items
+                ],
                 "pagination": {"page": page, "page_size": page_size, "total": total},
             }
 
@@ -181,7 +189,9 @@ class MealPlanMCP:
             """Transition a meal plan status."""
             await require_auth_mcp(ctx)
             await inject_tenant_uri(ctx)
-            result = await service.transition_status(to_uuid6(StdUUID(uuid)), target_status, expected_version)
+            result = await service.transition_status(
+                to_uuid6(StdUUID(uuid)), target_status, expected_version
+            )
             return MealPlanSchema.model_validate(result).model_dump(mode="json")
 
         @self._mcp.tool
@@ -193,7 +203,9 @@ class MealPlanMCP:
             """Hard-delete a draft or abandoned meal plan."""
             await require_auth_mcp(ctx)
             await inject_tenant_uri(ctx)
-            await service.delete_with_expected(to_uuid6(StdUUID(uuid)), expected_version)
+            await service.delete_with_expected(
+                to_uuid6(StdUUID(uuid)), expected_version
+            )
             return {"deleted": True}
 
         @self._mcp.tool
@@ -206,7 +218,9 @@ class MealPlanMCP:
             """Refresh recipe snapshots for selected meal items."""
             await require_auth_mcp(ctx)
             await inject_tenant_uri(ctx)
-            result = await service.refresh_recipe_snapshots(to_uuid6(StdUUID(uuid)), items, expected_version)
+            result = await service.refresh_recipe_snapshots(
+                to_uuid6(StdUUID(uuid)), items, expected_version
+            )
             return MealPlanSchema.model_validate(result).model_dump(mode="json")
 
         @self._mcp.tool
@@ -226,7 +240,10 @@ class MealPlanMCP:
             return PreparationPreviewSchema(
                 service_at=service_at,
                 tasks=[PreparationTaskSchema.model_validate(task) for task in tasks],
-                warnings=[PreparationPlanningWarningSchema.model_validate(warning) for warning in warnings],
+                warnings=[
+                    PreparationPlanningWarningSchema.model_validate(warning)
+                    for warning in warnings
+                ],
             ).model_dump(mode="json")
 
         @self._mcp.tool
@@ -244,10 +261,12 @@ class MealPlanMCP:
                 status=status,
             )
             return [
-                PreparationTaskSchema.model_validate({
-                    **task.model_dump(),
-                    "plan_version": plan_version,
-                }).model_dump(mode="json")
+                PreparationTaskSchema.model_validate(
+                    {
+                        **task.model_dump(),
+                        "plan_version": plan_version,
+                    }
+                ).model_dump(mode="json")
                 for task, plan_version in records
             ]
 
@@ -258,7 +277,9 @@ class MealPlanMCP:
             """List unresolved preparation planning warnings requiring human attention."""
             await inject_tenant_uri(ctx)
             return [
-                PreparationPlanningWarningSchema.model_validate(warning).model_dump(mode="json")
+                PreparationPlanningWarningSchema.model_validate(warning).model_dump(
+                    mode="json"
+                )
                 for warning in await service.list_preparation_warnings()
             ]
 
@@ -279,10 +300,12 @@ class MealPlanMCP:
                 scheduled_at=payload.scheduled_at,
                 revert_to_calculated=payload.revert_to_calculated,
             )
-            return PreparationTaskSchema.model_validate({
-                **task.model_dump(),
-                "plan_version": plan_version,
-            }).model_dump(mode="json")
+            return PreparationTaskSchema.model_validate(
+                {
+                    **task.model_dump(),
+                    "plan_version": plan_version,
+                }
+            ).model_dump(mode="json")
 
         @self._mcp.tool
         async def reconcile_preparation_tasks(
@@ -300,7 +323,9 @@ class MealPlanMCP:
             return MealPlanSchema.model_validate(result).model_dump(mode="json")
 
         @self._mcp.tool
-        async def get_meal_plan_shopping_projection(uuid: str, ctx: fastmcp.Context | None = None) -> dict:
+        async def get_meal_plan_shopping_projection(
+            uuid: str, ctx: fastmcp.Context | None = None
+        ) -> dict:
             """Build the shopping projection for a meal plan."""
             await inject_tenant_uri(ctx)
             return await service.build_shopping_projection(to_uuid6(StdUUID(uuid)))
@@ -331,7 +356,9 @@ class MealPlanMCP:
             """Read tenant food preferences."""
             await inject_tenant_uri(ctx)
             result = await service.get_tenant_preferences()
-            return TenantPreferencesSchema.model_validate(result).model_dump(mode="json")
+            return TenantPreferencesSchema.model_validate(result).model_dump(
+                mode="json"
+            )
 
         @self._mcp.tool
         async def update_tenant_preferences(
@@ -346,7 +373,9 @@ class MealPlanMCP:
                 tenant_preferences_update_payload_to_domain(payload),
                 expected_version,
             )
-            return TenantPreferencesSchema.model_validate(result).model_dump(mode="json")
+            return TenantPreferencesSchema.model_validate(result).model_dump(
+                mode="json"
+            )
 
         @self._mcp.tool
         async def get_household_schedule(ctx: fastmcp.Context | None = None) -> dict:
@@ -381,16 +410,22 @@ class MealPlanMCP:
             """Set the French school vacation zone without replacing attendance rules."""
             await require_auth_mcp(ctx)
             await inject_tenant_uri(ctx)
-            schedule = await service.update_household_school_zone(payload.school_zone, expected_version)
+            schedule = await service.update_household_school_zone(
+                payload.school_zone, expected_version
+            )
             _, rules = await service.get_household_schedule()
             return household_schedule_to_schema(schedule, rules).model_dump(mode="json")
 
         @self._mcp.tool
-        async def list_household_members(ctx: fastmcp.Context | None = None) -> list[dict]:
+        async def list_household_members(
+            ctx: fastmcp.Context | None = None,
+        ) -> list[dict]:
             """List all named people available for meal planning."""
             await inject_tenant_uri(ctx)
             return [
-                HouseholdMemberSchema.model_validate(member, from_attributes=True).model_dump(mode="json")
+                HouseholdMemberSchema.model_validate(
+                    member, from_attributes=True
+                ).model_dump(mode="json")
                 for member in await service.list_household_members()
             ]
 
@@ -403,7 +438,9 @@ class MealPlanMCP:
             await require_auth_mcp(ctx)
             await inject_tenant_uri(ctx)
             result = await service.create_household_member(payload.to_domain())
-            return HouseholdMemberSchema.model_validate(result, from_attributes=True).model_dump(mode="json")
+            return HouseholdMemberSchema.model_validate(
+                result, from_attributes=True
+            ).model_dump(mode="json")
 
         @self._mcp.tool
         async def update_household_member(
@@ -420,7 +457,9 @@ class MealPlanMCP:
                 payload.to_domain(),
                 expected_version,
             )
-            return HouseholdMemberSchema.model_validate(result, from_attributes=True).model_dump(mode="json")
+            return HouseholdMemberSchema.model_validate(
+                result, from_attributes=True
+            ).model_dump(mode="json")
 
         @self._mcp.tool
         async def update_household_member_avatar(
@@ -437,7 +476,9 @@ class MealPlanMCP:
                 payload.avatar_data,
                 expected_version,
             )
-            return HouseholdMemberSchema.model_validate(result, from_attributes=True).model_dump(mode="json")
+            return HouseholdMemberSchema.model_validate(
+                result, from_attributes=True
+            ).model_dump(mode="json")
 
         @self._mcp.tool
         async def delete_household_member(
@@ -448,7 +489,9 @@ class MealPlanMCP:
             """Delete a named household member."""
             await require_auth_mcp(ctx)
             await inject_tenant_uri(ctx)
-            await service.delete_household_member(to_uuid6(StdUUID(uuid)), expected_version)
+            await service.delete_household_member(
+                to_uuid6(StdUUID(uuid)), expected_version
+            )
             return {"deleted": True}
 
         @self._mcp.tool
@@ -462,7 +505,9 @@ class MealPlanMCP:
                 to_uuid6(StdUUID(member_id)) if member_id is not None else None,
             )
             return [
-                MemberMealRoutineSchema.model_validate(routine, from_attributes=True).model_dump(mode="json")
+                MemberMealRoutineSchema.model_validate(
+                    routine, from_attributes=True
+                ).model_dump(mode="json")
                 for routine in routines
             ]
 
@@ -474,7 +519,9 @@ class MealPlanMCP:
             """Read one member recurring consumption and its local exceptions."""
             await inject_tenant_uri(ctx)
             routine = await service.get_member_meal_routine(to_uuid6(StdUUID(uuid)))
-            return MemberMealRoutineSchema.model_validate(routine, from_attributes=True).model_dump(mode="json")
+            return MemberMealRoutineSchema.model_validate(
+                routine, from_attributes=True
+            ).model_dump(mode="json")
 
         @self._mcp.tool
         async def create_member_meal_routine(
@@ -485,7 +532,9 @@ class MealPlanMCP:
             await require_auth_mcp(ctx)
             await inject_tenant_uri(ctx)
             routine = await service.create_member_meal_routine(payload.to_domain())
-            return MemberMealRoutineSchema.model_validate(routine, from_attributes=True).model_dump(mode="json")
+            return MemberMealRoutineSchema.model_validate(
+                routine, from_attributes=True
+            ).model_dump(mode="json")
 
         @self._mcp.tool
         async def update_member_meal_routine(
@@ -502,7 +551,9 @@ class MealPlanMCP:
                 payload.to_domain(),
                 expected_version,
             )
-            return MemberMealRoutineSchema.model_validate(routine, from_attributes=True).model_dump(mode="json")
+            return MemberMealRoutineSchema.model_validate(
+                routine, from_attributes=True
+            ).model_dump(mode="json")
 
         @self._mcp.tool
         async def delete_member_meal_routine(
@@ -513,7 +564,9 @@ class MealPlanMCP:
             """Delete a member routine so future generated occurrences disappear without touching manual items."""
             await require_auth_mcp(ctx)
             await inject_tenant_uri(ctx)
-            await service.delete_member_meal_routine(to_uuid6(StdUUID(uuid)), expected_version)
+            await service.delete_member_meal_routine(
+                to_uuid6(StdUUID(uuid)), expected_version
+            )
             return {"deleted": True}
 
         @self._mcp.tool
@@ -533,7 +586,9 @@ class MealPlanMCP:
                 payload.reason,
             )
             return {
-                "routine": MemberMealRoutineSchema.model_validate(routine, from_attributes=True).model_dump(mode="json"),
+                "routine": MemberMealRoutineSchema.model_validate(
+                    routine, from_attributes=True
+                ).model_dump(mode="json"),
                 "exception": exception.model_dump(mode="json"),
             }
 
@@ -552,7 +607,9 @@ class MealPlanMCP:
                 occurrence_date,
                 expected_version,
             )
-            return MemberMealRoutineSchema.model_validate(routine, from_attributes=True).model_dump(mode="json")
+            return MemberMealRoutineSchema.model_validate(
+                routine, from_attributes=True
+            ).model_dump(mode="json")
 
         @self._mcp.tool
         async def refresh_member_meal_routine_source(
@@ -567,7 +624,9 @@ class MealPlanMCP:
                 to_uuid6(StdUUID(uuid)),
                 expected_version,
             )
-            return MemberMealRoutineSchema.model_validate(routine, from_attributes=True).model_dump(mode="json")
+            return MemberMealRoutineSchema.model_validate(
+                routine, from_attributes=True
+            ).model_dump(mode="json")
 
         @self._mcp.tool
         async def preview_member_meal_routine(
@@ -583,14 +642,20 @@ class MealPlanMCP:
                 date_from,
                 date_to,
             )
-            return MemberRoutinePreviewSchema.model_validate(preview).model_dump(mode="json")
+            return MemberRoutinePreviewSchema.model_validate(preview).model_dump(
+                mode="json"
+            )
 
         @self._mcp.tool
-        async def list_school_vacation_periods(ctx: fastmcp.Context | None = None) -> list[dict]:
+        async def list_school_vacation_periods(
+            ctx: fastmcp.Context | None = None,
+        ) -> list[dict]:
             """List tenant school vacation periods used by household scheduling."""
             await inject_tenant_uri(ctx)
             return [
-                SchoolVacationPeriodSchema.model_validate(period, from_attributes=True).model_dump(mode="json")
+                SchoolVacationPeriodSchema.model_validate(
+                    period, from_attributes=True
+                ).model_dump(mode="json")
                 for period in await service.list_school_vacation_periods()
             ]
 
@@ -603,7 +668,9 @@ class MealPlanMCP:
             await require_auth_mcp(ctx)
             await inject_tenant_uri(ctx)
             result = await service.create_school_vacation_period(payload.to_domain())
-            return SchoolVacationPeriodSchema.model_validate(result, from_attributes=True).model_dump(mode="json")
+            return SchoolVacationPeriodSchema.model_validate(
+                result, from_attributes=True
+            ).model_dump(mode="json")
 
         @self._mcp.tool
         async def sync_official_school_vacation_periods(
@@ -613,12 +680,18 @@ class MealPlanMCP:
             """Fetch and idempotently synchronize the official French school vacation calendar."""
             await require_auth_mcp(ctx)
             await inject_tenant_uri(ctx)
-            zone, date_start, date_end, created, updated, deleted, periods = (
-                await service.sync_official_school_vacation_periods(
-                    payload.school_zone,
-                    payload.date_start,
-                    payload.date_end,
-                )
+            (
+                zone,
+                date_start,
+                date_end,
+                created,
+                updated,
+                deleted,
+                periods,
+            ) = await service.sync_official_school_vacation_periods(
+                payload.school_zone,
+                payload.date_start,
+                payload.date_end,
             )
             return SchoolVacationCalendarSyncResultSchema(
                 school_zone=zone,
@@ -628,7 +701,9 @@ class MealPlanMCP:
                 updated=updated,
                 deleted=deleted,
                 periods=[
-                    SchoolVacationPeriodSchema.model_validate(period, from_attributes=True)
+                    SchoolVacationPeriodSchema.model_validate(
+                        period, from_attributes=True
+                    )
                     for period in periods
                 ],
             ).model_dump(mode="json")
@@ -648,7 +723,9 @@ class MealPlanMCP:
                 payload.to_domain(),
                 expected_version,
             )
-            return SchoolVacationPeriodSchema.model_validate(result, from_attributes=True).model_dump(mode="json")
+            return SchoolVacationPeriodSchema.model_validate(
+                result, from_attributes=True
+            ).model_dump(mode="json")
 
         @self._mcp.tool
         async def delete_school_vacation_period(
@@ -659,11 +736,17 @@ class MealPlanMCP:
             """Delete a school vacation period."""
             await require_auth_mcp(ctx)
             await inject_tenant_uri(ctx)
-            await service.delete_school_vacation_period(to_uuid6(StdUUID(uuid)), expected_version)
+            await service.delete_school_vacation_period(
+                to_uuid6(StdUUID(uuid)), expected_version
+            )
             return {"deleted": True}
 
         @self._mcp.tool
-        async def find_recent_recipe_uuids(days: int = 30, ctx: fastmcp.Context | None = None) -> list[str]:
+        async def find_recent_recipe_uuids(
+            days: int = 30, ctx: fastmcp.Context | None = None
+        ) -> list[str]:
             """Return recipe UUIDs used in recent confirmed/done plans."""
             await inject_tenant_uri(ctx)
-            return [str(item) for item in await service.find_recent_recipe_uuids(days=days)]
+            return [
+                str(item) for item in await service.find_recent_recipe_uuids(days=days)
+            ]

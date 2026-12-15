@@ -1,4 +1,5 @@
 from datetime import date, datetime, timezone
+from uuid import UUID
 
 import pytest
 from uuid6 import uuid7
@@ -19,7 +20,11 @@ from domain.models.enums import (
     VacationPeriodSource,
     WeekParity,
 )
-from domain.exceptions import InvalidMealPlanOperation, SchoolVacationCalendarUnavailable
+from domain.exceptions import (
+    HouseholdMembershipAlreadyLinked,
+    InvalidMealPlanOperation,
+    SchoolVacationCalendarUnavailable,
+)
 from domain.models.household_member import HouseholdMember
 from domain.models.household_schedule import HouseholdSchedule, HouseholdScheduleRule
 from domain.models.meal_item import MealItem
@@ -60,7 +65,9 @@ def service(repo, logger):
     return MealPlanService(repo, logger)
 
 
-def _shopping_projection_plan(*, ingredient_uuid, quantities_and_units: list[tuple[float, str]]):
+def _shopping_projection_plan(
+    *, ingredient_uuid, quantities_and_units: list[tuple[float, str]]
+):
     def recipe_item(position: int, quantity: float, unit: str) -> MealItem:
         recipe_uuid = uuid7()
         return MealItem(
@@ -83,11 +90,16 @@ def _shopping_projection_plan(*, ingredient_uuid, quantities_and_units: list[tup
             ),
         )
 
-    items = [recipe_item(position, quantity, unit) for position, (quantity, unit) in enumerate(quantities_and_units)]
+    items = [
+        recipe_item(position, quantity, unit)
+        for position, (quantity, unit) in enumerate(quantities_and_units)
+    ]
     return build_meal_plan(
         date_start=date(2026, 1, 5),
         date_end=date(2026, 1, 5),
-        slots=[MealSlot(date=date(2026, 1, 5), slot_code="lunch", headcount=1, items=items)],
+        slots=[
+            MealSlot(date=date(2026, 1, 5), slot_code="lunch", headcount=1, items=items)
+        ],
     )
 
 
@@ -134,7 +146,10 @@ def test_shopping_projection_converts_exact_mass_units(service):
 
     assert projection["warnings"] == []
     assert len(projection["ingredients"]) == 1
-    assert projection["ingredients"][0]["aggregated"] == {"quantity": 1500.5, "unit": "g"}
+    assert projection["ingredients"][0]["aggregated"] == {
+        "quantity": 1500.5,
+        "unit": "g",
+    }
 
 
 def test_shopping_projection_keeps_warning_for_ambiguous_units(service):
@@ -146,7 +161,10 @@ def test_shopping_projection_keeps_warning_for_ambiguous_units(service):
         ),
     )
 
-    assert {item["aggregated"]["unit"] for item in projection["ingredients"]} == {"g", "pièce"}
+    assert {item["aggregated"]["unit"] for item in projection["ingredients"]} == {
+        "g",
+        "pièce",
+    }
     assert projection["warnings"] == [
         {
             "code": "unit_mismatch",
@@ -165,7 +183,9 @@ async def test_create_and_read(service):
 
 async def test_update(service):
     meal_plan = await service.create(build_meal_plan(name="Farine"))
-    updated = await service.update(meal_plan.model_copy(update={"name": "Farine complète"}))
+    updated = await service.update(
+        meal_plan.model_copy(update={"name": "Farine complète"})
+    )
     assert updated.name == "Farine complète"
     assert updated.version == 2
 
@@ -230,6 +250,56 @@ def scheduled_members_service(repo, logger):
     )
 
 
+async def test_household_membership_link_is_unique_and_reversible(
+    scheduled_members_service,
+):
+    first = await scheduled_members_service.create_household_member(
+        HouseholdMember(name="Alice", member_type=MemberType.RESIDENT, color="#2E8B57")
+    )
+    second = await scheduled_members_service.create_household_member(
+        HouseholdMember(name="Bob", member_type=MemberType.RESIDENT, color="#7C3AED")
+    )
+    membership_id = UUID("8ec10692-f31b-5aba-9771-1b9da653c33e")
+
+    linked = await scheduled_members_service.link_household_membership(
+        first.uuid, membership_id, first.version
+    )
+    with pytest.raises(HouseholdMembershipAlreadyLinked):
+        await scheduled_members_service.link_household_membership(
+            second.uuid, membership_id, second.version
+        )
+
+    unlinked = await scheduled_members_service.link_household_membership(
+        first.uuid, None, linked.version
+    )
+    relinked = await scheduled_members_service.link_household_membership(
+        second.uuid, membership_id, second.version
+    )
+    assert unlinked.membership_id is None
+    assert relinked.membership_id == membership_id
+
+
+async def test_regular_household_update_preserves_membership_link(
+    scheduled_members_service,
+):
+    member = await scheduled_members_service.create_household_member(
+        HouseholdMember(name="Alice", member_type=MemberType.RESIDENT, color="#2E8B57")
+    )
+    membership_id = UUID("8ec10692-f31b-5aba-9771-1b9da653c33e")
+    linked = await scheduled_members_service.link_household_membership(
+        member.uuid, membership_id, member.version
+    )
+    edited = await scheduled_members_service.update_household_member(
+        member.uuid,
+        HouseholdMember(
+            name="Alice B.", member_type=MemberType.RESIDENT, color="#2E8B57"
+        ),
+        linked.version,
+    )
+
+    assert edited.membership_id == membership_id
+
+
 async def _configure_rule(
     service: MealPlanService,
     *,
@@ -273,7 +343,9 @@ async def test_create_applies_even_regular_household_schedule(scheduled_service)
         headcount=4,
     )
 
-    plan = await scheduled_service.create(build_meal_plan(date_start=date(2026, 1, 5), date_end=date(2026, 1, 5)))
+    plan = await scheduled_service.create(
+        build_meal_plan(date_start=date(2026, 1, 5), date_end=date(2026, 1, 5))
+    )
     lunch = next(slot for slot in plan.slots if slot.slot_code == "lunch")
 
     assert lunch.headcount == 4
@@ -288,7 +360,9 @@ async def test_create_applies_odd_regular_household_schedule(scheduled_service):
         headcount=3,
     )
 
-    plan = await scheduled_service.create(build_meal_plan(date_start=date(2026, 1, 12), date_end=date(2026, 1, 12)))
+    plan = await scheduled_service.create(
+        build_meal_plan(date_start=date(2026, 1, 12), date_end=date(2026, 1, 12))
+    )
     lunch = next(slot for slot in plan.slots if slot.slot_code == "lunch")
 
     assert lunch.headcount == 3
@@ -311,7 +385,9 @@ async def test_create_applies_even_vacation_household_schedule(scheduled_service
         ),
     )
 
-    plan = await scheduled_service.create(build_meal_plan(date_start=date(2026, 1, 5), date_end=date(2026, 1, 5)))
+    plan = await scheduled_service.create(
+        build_meal_plan(date_start=date(2026, 1, 5), date_end=date(2026, 1, 5))
+    )
     lunch = next(slot for slot in plan.slots if slot.slot_code == "lunch")
 
     assert lunch.headcount == 6
@@ -334,21 +410,27 @@ async def test_create_applies_odd_vacation_household_schedule(scheduled_service)
         ),
     )
 
-    plan = await scheduled_service.create(build_meal_plan(date_start=date(2026, 1, 12), date_end=date(2026, 1, 12)))
+    plan = await scheduled_service.create(
+        build_meal_plan(date_start=date(2026, 1, 12), date_end=date(2026, 1, 12))
+    )
     lunch = next(slot for slot in plan.slots if slot.slot_code == "lunch")
 
     assert lunch.headcount == 7
     assert lunch.headcount_source == HeadcountSource.HOUSEHOLD_SCHEDULE
 
 
-async def test_manual_headcount_change_does_not_update_household_schedule(scheduled_service):
+async def test_manual_headcount_change_does_not_update_household_schedule(
+    scheduled_service,
+):
     await _configure_rule(
         scheduled_service,
         week_parity=WeekParity.EVEN,
         school_period_type=SchoolPeriodType.REGULAR,
         headcount=4,
     )
-    plan = await scheduled_service.create(build_meal_plan(date_start=date(2026, 1, 5), date_end=date(2026, 1, 5)))
+    plan = await scheduled_service.create(
+        build_meal_plan(date_start=date(2026, 1, 5), date_end=date(2026, 1, 5))
+    )
 
     updated = await scheduled_service.patch_slots(
         plan.uuid,
@@ -371,7 +453,9 @@ async def test_manual_headcount_change_does_not_update_household_schedule(schedu
     assert rules[0].headcount == 4
 
 
-async def test_missing_household_schedule_rule_leaves_headcount_empty(scheduled_service):
+async def test_missing_household_schedule_rule_leaves_headcount_empty(
+    scheduled_service,
+):
     await _configure_rule(
         scheduled_service,
         week_parity=WeekParity.EVEN,
@@ -379,7 +463,9 @@ async def test_missing_household_schedule_rule_leaves_headcount_empty(scheduled_
         headcount=4,
     )
 
-    plan = await scheduled_service.create(build_meal_plan(date_start=date(2026, 1, 6), date_end=date(2026, 1, 6)))
+    plan = await scheduled_service.create(
+        build_meal_plan(date_start=date(2026, 1, 6), date_end=date(2026, 1, 6))
+    )
     lunch = next(slot for slot in plan.slots if slot.slot_code == "lunch")
 
     assert lunch.headcount is None
@@ -406,7 +492,9 @@ async def test_members_schedule_rejects_unknown_member_ids(scheduled_members_ser
         HouseholdMember(name="Aubin", member_type=MemberType.RESIDENT, color="#2E8B57"),
     )
     aurelie = await scheduled_members_service.create_household_member(
-        HouseholdMember(name="Aurélie", member_type=MemberType.RESIDENT, color="#7C3AED"),
+        HouseholdMember(
+            name="Aurélie", member_type=MemberType.RESIDENT, color="#7C3AED"
+        ),
     )
     inactive = uuid7()
     schedule, _ = await scheduled_members_service.get_household_schedule()
@@ -428,7 +516,9 @@ async def test_members_schedule_rejects_unknown_member_ids(scheduled_members_ser
         )
 
 
-async def test_calendar_patch_persists_only_user_calendar_overrides(scheduled_service, repo):
+async def test_calendar_patch_persists_only_user_calendar_overrides(
+    scheduled_service, repo
+):
     await _configure_rule(
         scheduled_service,
         week_parity=WeekParity.EVEN,
@@ -451,7 +541,11 @@ async def test_calendar_patch_persists_only_user_calendar_overrides(scheduled_se
 
     stored = (await repo.find_all())[0]
     stored_lunch = next(slot for slot in stored.slots if slot.slot_code == "lunch")
-    projected_lunch = next(slot for slot in projected.slots if slot.date == date(2026, 1, 5) and slot.slot_code == "lunch")
+    projected_lunch = next(
+        slot
+        for slot in projected.slots
+        if slot.date == date(2026, 1, 5) and slot.slot_code == "lunch"
+    )
 
     assert len(stored.slots) == 1
     assert stored_lunch.headcount == 2
@@ -491,7 +585,9 @@ async def test_calendar_patch_persists_recipe_member_ids(scheduled_service, repo
 
     stored = (await repo.find_all())[0]
     stored_item = stored.slots[0].items[0]
-    projected_item = next(slot for slot in projected.slots if slot.slot_code == "lunch").items[0]
+    projected_item = next(
+        slot for slot in projected.slots if slot.slot_code == "lunch"
+    ).items[0]
 
     assert stored_item.member_ids == member_ids
     assert projected_item.member_ids == member_ids
@@ -529,7 +625,9 @@ async def test_calendar_patch_sets_slot_member_ids(scheduled_members_service, re
     assert projected_slot.headcount == 2
 
 
-async def test_calendar_patch_rejects_unknown_slot_member_ids(scheduled_members_service):
+async def test_calendar_patch_rejects_unknown_slot_member_ids(
+    scheduled_members_service,
+):
     with pytest.raises(InvalidMealPlanOperation):
         await scheduled_members_service.patch_calendar(
             [
@@ -564,7 +662,9 @@ async def test_duplicate_household_schedule_rule_is_rejected(scheduled_service):
         )
 
 
-async def test_official_school_vacation_sync_is_idempotent_and_preserves_manual_periods(repo, logger):
+async def test_official_school_vacation_sync_is_idempotent_and_preserves_manual_periods(
+    repo, logger
+):
     service = MealPlanService(
         repo,
         logger,
@@ -602,7 +702,9 @@ async def test_official_school_vacation_sync_is_idempotent_and_preserves_manual_
     }
 
 
-async def test_official_school_vacation_sync_preserves_existing_periods_when_source_is_empty(repo, logger):
+async def test_official_school_vacation_sync_preserves_existing_periods_when_source_is_empty(
+    repo, logger
+):
     period_repo = InMemorySchoolVacationPeriodRepository()
     service = MealPlanService(
         repo,

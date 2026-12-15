@@ -1,110 +1,118 @@
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from arclith.domain.models.tenant import AdapterTenantCoords, TenantContext
 from arclith.infrastructure.config import load_config_dir
-from fastapi import Request
+from fastapi import HTTPException, Request
 
 
-def test_runtime_config_uses_multitenant_mongodb():
+def _request() -> Request:
+    return Request({"type": "http", "headers": [], "client": ("127.0.0.1", 1234)})
+
+
+def test_runtime_config_uses_multitenant_mongodb() -> None:
     config = load_config_dir(Path(__file__).parents[5] / "config")
-
     assert config.adapters.repository == "mongodb"
     assert config.adapters.multitenant is True
 
 
-async def test_inject_tenant_uri_requires_tenant_or_auth_in_multitenant_mode():
-    request = MagicMock(spec=Request)
-    request.headers = {}
-    config = MagicMock()
-    config.adapters.multitenant = True
+async def test_compatibility_injector_requires_the_global_validated_context() -> None:
+    from adapters.input.fastapi.dependencies import inject_tenant_uri
 
-    from adapters.input.fastapi.dependencies import _get_config, _get_inject_fn, inject_tenant_uri
-
-    with patch("adapters.input.fastapi.dependencies._get_config", return_value=config):
-        _get_inject_fn.cache_clear()
-        try:
-            with pytest.raises(RuntimeError, match="jwt_decoder requis"):
-                await inject_tenant_uri(request)
-        finally:
-            _get_inject_fn.cache_clear()
-
-    _get_config.cache_clear()
+    request = _request()
+    with pytest.raises(HTTPException) as exc_info:
+        await inject_tenant_uri(request)
+    assert exc_info.value.status_code == 401
+    request.state.tenant_context = object()
+    await inject_tenant_uri(request)
 
 
-async def test_inject_tenant_uri_is_cached():
-    """Test that inject function is cached."""
-    from adapters.input.fastapi.dependencies import _get_inject_fn
-    
-    fn1 = _get_inject_fn()
-    fn2 = _get_inject_fn()
-    
-    # Should return the same instance
-    assert fn1 is fn2
+def test_meal_planner_storage_uses_its_dedicated_database_when_present() -> None:
+    from adapters.input.fastapi.dependencies import _meal_planner_storage_context
+
+    fallback = TenantContext(
+        adapters={"mongodb": AdapterTenantCoords(params={"db_name": "legacy"})}
+    )
+    assert _meal_planner_storage_context(fallback) is fallback
+    shared = TenantContext(
+        adapters={
+            "mongodb": AdapterTenantCoords(
+                params={
+                    "db_name": "legacy",
+                    "meal_planner_db_name": "planning-tenant-a",
+                }
+            )
+        }
+    )
+    assert (
+        _meal_planner_storage_context(shared).get("mongodb").get("db_name")
+        == "planning-tenant-a"
+    )
 
 
-def test_require_auth_fn_is_cached():
-    """Test that require_auth function is cached."""
-    # Mock the keycloak config to avoid RuntimeError
-    with patch("adapters.input.fastapi.dependencies.load_config_dir") as mock_config:
-        mock_keycloak = MagicMock()
-        mock_keycloak.url = "http://keycloak:8080"
-        mock_keycloak.realm = "test"
-        mock_keycloak.audience = "test-api"
-        
-        mock_cache_config = MagicMock()
-        mock_cache_config.jwks_ttl = 3600
-        
-        mock_cfg = MagicMock()
-        mock_cfg.keycloak = mock_keycloak
-        mock_cfg.cache = mock_cache_config
-        mock_cfg.license = None
-        mock_config.return_value = mock_cfg
-        
-        from adapters.input.fastapi.dependencies import _get_config, _get_require_auth_fn
-        _get_config.cache_clear()
-        _get_require_auth_fn.cache_clear()
-        
-        fn1 = _get_require_auth_fn()
-        fn2 = _get_require_auth_fn()
-        
-        # Should return the same instance
-        assert fn1 is fn2
+async def test_validated_tenant_id_is_the_only_storage_selector(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import adapters.input.fastapi.dependencies as dependencies
+
+    resolved = TenantContext(
+        adapters={"mongodb": AdapterTenantCoords(params={"db_name": "planning-a"})}
+    )
+    resolver = SimpleNamespace(resolve=AsyncMock(return_value=resolved))
+    monkeypatch.setattr(dependencies, "_get_header_tenant_resolver", lambda: resolver)
+    with patch("arclith.adapters.context.set_tenant_context") as set_context:
+        await dependencies._inject_from_tenant_id(
+            "4e58bb19-ae45-41c4-a919-bb0671806637"
+        )
+    resolver.resolve.assert_awaited_once_with("4e58bb19-ae45-41c4-a919-bb0671806637")
+    set_context.assert_called_once_with(resolved)
 
 
-async def test_require_auth_with_valid_token():
-    """Test require_auth basic structure."""
-    # This test validates that the function exists and has proper structure
-    # Full integration testing with actual JWT is done in integration tests
-    from adapters.input.fastapi.dependencies import require_auth
-    
-    # The function should be defined
-    assert callable(require_auth)
+def test_require_auth_fn_is_cached() -> None:
+    import adapters.input.fastapi.dependencies as dependencies
+
+    config = SimpleNamespace(
+        keycloak=SimpleNamespace(
+            url="http://keycloak:8080", realm="test", audience="test-api"
+        ),
+        cache=SimpleNamespace(jwks_ttl=3600),
+        license=None,
+    )
+    dependencies._get_require_auth_fn.cache_clear()
+    with patch.object(dependencies, "_get_config", return_value=config):
+        assert (
+            dependencies._get_require_auth_fn() is dependencies._get_require_auth_fn()
+        )
+    dependencies._get_require_auth_fn.cache_clear()
 
 
-async def test_require_auth_without_credentials():
-    """Test require_auth signature."""
-    # This test validates function signature
-    # Full integration testing is done elsewhere
-    from adapters.input.fastapi.dependencies import require_auth
-    import inspect
-    
-    # Should accept credentials parameter
-    sig = inspect.signature(require_auth)
-    assert "credentials" in sig.parameters
+def test_require_auth_raises_without_keycloak_config() -> None:
+    import adapters.input.fastapi.dependencies as dependencies
 
-
-def test_require_auth_raises_without_keycloak_config():
-    """Test that _get_require_auth_fn raises when keycloak is not configured."""
-    with patch("adapters.input.fastapi.dependencies.load_config_dir") as mock_config:
-        mock_cfg = MagicMock()
-        mock_cfg.keycloak = None
-        mock_config.return_value = mock_cfg
-        
-        from adapters.input.fastapi.dependencies import _get_config, _get_require_auth_fn
-        _get_config.cache_clear()
-        _get_require_auth_fn.cache_clear()
-        
+    dependencies._get_require_auth_fn.cache_clear()
+    with patch.object(
+        dependencies, "_get_config", return_value=MagicMock(keycloak=None)
+    ):
         with pytest.raises(RuntimeError, match="config.keycloak requis"):
-            _get_require_auth_fn()
-        _get_config.cache_clear()
+            dependencies._get_require_auth_fn()
+    dependencies._get_require_auth_fn.cache_clear()
+
+
+async def test_require_auth_supports_local_bypass_and_delegation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import adapters.input.fastapi.dependencies as dependencies
+
+    monkeypatch.setattr(dependencies, "_is_auth_disabled", lambda: True)
+    assert await dependencies.require_auth(None) == {
+        "sub": "local-dev",
+        "auth_disabled": True,
+    }
+    delegated = AsyncMock(return_value={"sub": "user"})
+    monkeypatch.setattr(dependencies, "_is_auth_disabled", lambda: False)
+    monkeypatch.setattr(dependencies, "_get_require_auth_fn", lambda: delegated)
+    credentials = MagicMock()
+    assert await dependencies.require_auth(credentials) == {"sub": "user"}
+    delegated.assert_awaited_once_with(credentials)

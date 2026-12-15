@@ -3,7 +3,11 @@ from typing import Any
 
 from arclith.adapters.context import get_adapter_tenant_context
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorCollection, AsyncIOMotorDatabase
+from motor.motor_asyncio import (
+    AsyncIOMotorClient,
+    AsyncIOMotorCollection,
+    AsyncIOMotorDatabase,
+)
 
 from adapters.input.fastapi.dependencies import inject_tenant_uri
 
@@ -112,7 +116,8 @@ class TenantPlanningRouter:
             "slots": slots,
             "migration_metadata": {
                 "source_collection": "meal_plan_entry",
-                "fallback_latest_data": date_from is not None and not await _has_entries_in_requested_range(db, date_from, date_to),
+                "fallback_latest_data": date_from is not None
+                and not await _has_entries_in_requested_range(db, date_from, date_to),
             },
         }
         response.headers["ETag"] = '"1"'
@@ -124,7 +129,12 @@ class TenantPlanningRouter:
         return _success(_tenant_preferences_payload(preferences))
 
     async def list_household_members(self) -> dict[str, Any]:
-        members = await _tenant_db().household_members.find({"deleted_at": None}).sort("name", 1).to_list(length=None)
+        members = (
+            await _tenant_db()
+            .household_members.find({"deleted_at": None})
+            .sort("name", 1)
+            .to_list(length=None)
+        )
         return _success([_household_member_payload(member) for member in members])
 
     async def get_household_schedule(self, response: Response) -> dict[str, Any]:
@@ -136,7 +146,12 @@ class TenantPlanningRouter:
         return _success(payload)
 
     async def list_school_vacation_periods(self) -> dict[str, Any]:
-        periods = await _tenant_db().school_vacation_periods.find({"deleted_at": None}).sort("start_date", 1).to_list(length=None)
+        periods = (
+            await _tenant_db()
+            .school_vacation_periods.find({"deleted_at": None})
+            .sort("start_date", 1)
+            .to_list(length=None)
+        )
         return _success([_document_payload(period) for period in periods])
 
 
@@ -148,7 +163,9 @@ def _tenant_db() -> AsyncIOMotorDatabase:
     uri = coords.get("uri")
     db_name = coords.get("db_name")
     if not uri or not db_name:
-        raise HTTPException(status_code=500, detail="Coordonnées MongoDB tenant incomplètes")
+        raise HTTPException(
+            status_code=500, detail="Coordonnées MongoDB tenant incomplètes"
+        )
 
     client = _CLIENTS.get(uri)
     if client is None:
@@ -157,7 +174,9 @@ def _tenant_db() -> AsyncIOMotorDatabase:
     return client[db_name]
 
 
-async def _resolve_calendar_period(db: AsyncIOMotorDatabase, raw_start: str | None, raw_end: str | None) -> tuple[date, date]:
+async def _resolve_calendar_period(
+    db: AsyncIOMotorDatabase, raw_start: str | None, raw_end: str | None
+) -> tuple[date, date]:
     requested_start = _date_from_iso(raw_start)
     requested_end = _date_from_iso(raw_end)
     if requested_start and requested_end and requested_start > requested_end:
@@ -165,7 +184,9 @@ async def _resolve_calendar_period(db: AsyncIOMotorDatabase, raw_start: str | No
 
     start = requested_start or _today()
     end = requested_end or (start + timedelta(days=28))
-    if await _entries_collection(db).count_documents(_date_filter(start, end, limit_to_active=True)):
+    if await _entries_collection(db).count_documents(
+        _date_filter(start, end, limit_to_active=True)
+    ):
         return start, end
 
     latest = await _latest_entry_date(db)
@@ -177,29 +198,55 @@ async def _resolve_calendar_period(db: AsyncIOMotorDatabase, raw_start: str | No
     return latest - timedelta(days=span), latest
 
 
-async def _has_entries_in_requested_range(db: AsyncIOMotorDatabase, raw_start: str | None, raw_end: str | None) -> bool:
+async def _has_entries_in_requested_range(
+    db: AsyncIOMotorDatabase, raw_start: str | None, raw_end: str | None
+) -> bool:
     start = _date_from_iso(raw_start)
     end = _date_from_iso(raw_end)
     if not start or not end:
         return False
-    return bool(await _entries_collection(db).count_documents(_date_filter(start, end, limit_to_active=True)))
+    return bool(
+        await _entries_collection(db).count_documents(
+            _date_filter(start, end, limit_to_active=True)
+        )
+    )
 
 
 async def _latest_entry_date(db: AsyncIOMotorDatabase) -> date | None:
-    docs = await _entries_collection(db).find({"date": {"$type": "string"}, "status": "active"}).sort("date", -1).limit(1).to_list(length=1)
+    docs = (
+        await _entries_collection(db)
+        .find({"date": {"$type": "string"}, "status": "active"})
+        .sort("date", -1)
+        .limit(1)
+        .to_list(length=1)
+    )
     if not docs:
         return None
     return _date_from_iso(docs[0].get("date"))
 
 
-async def _active_entries(db: AsyncIOMotorDatabase, start: date, end: date) -> list[Document]:
-    return await _entries_collection(db).find(_date_filter(start, end, limit_to_active=True)).sort(
-        [("date", 1), ("meal_slot_code_legacy", 1), ("legacy_rank", 1), ("created_at", 1)]
-    ).to_list(length=None)
+async def _active_entries(
+    db: AsyncIOMotorDatabase, start: date, end: date
+) -> list[Document]:
+    return (
+        await _entries_collection(db)
+        .find(_date_filter(start, end, limit_to_active=True))
+        .sort(
+            [
+                ("date", 1),
+                ("meal_slot_code_legacy", 1),
+                ("legacy_rank", 1),
+                ("created_at", 1),
+            ]
+        )
+        .to_list(length=None)
+    )
 
 
 async def _tenant_preferences(db: AsyncIOMotorDatabase) -> Document:
-    preferences = await db.tenant_preferences.find_one({"deleted_at": None}, sort=[("updated_at", -1)])
+    preferences = await db.tenant_preferences.find_one(
+        {"deleted_at": None}, sort=[("updated_at", -1)]
+    )
     if preferences is None:
         return {
             "_id": "tenant-preferences-default",
@@ -215,7 +262,9 @@ async def _tenant_preferences(db: AsyncIOMotorDatabase) -> Document:
 
 
 async def _household_schedule(db: AsyncIOMotorDatabase) -> Document:
-    schedule = await db.household_schedules.find_one({"deleted_at": None}, sort=[("updated_at", -1)])
+    schedule = await db.household_schedules.find_one(
+        {"deleted_at": None}, sort=[("updated_at", -1)]
+    )
     if schedule is None:
         return {
             "_id": "household-schedule-default",
@@ -226,25 +275,37 @@ async def _household_schedule(db: AsyncIOMotorDatabase) -> Document:
     return schedule
 
 
-async def _household_schedule_rules(db: AsyncIOMotorDatabase, schedule_id: str) -> list[Document]:
+async def _household_schedule_rules(
+    db: AsyncIOMotorDatabase, schedule_id: str
+) -> list[Document]:
     return await db.household_schedule_rules.find(
         {"deleted_at": None, "household_schedule_id": str(schedule_id)}
     ).to_list(length=None)
 
 
-async def _recipe_snapshots(db: AsyncIOMotorDatabase, entries: list[Document]) -> dict[str, Document]:
-    recipe_ids = sorted({entry["recipe_uuid"] for entry in entries if entry.get("recipe_uuid")})
+async def _recipe_snapshots(
+    db: AsyncIOMotorDatabase, entries: list[Document]
+) -> dict[str, Document]:
+    recipe_ids = sorted(
+        {entry["recipe_uuid"] for entry in entries if entry.get("recipe_uuid")}
+    )
     if not recipe_ids:
         return {}
     recipes = await db.recipe.find({"_id": {"$in": recipe_ids}}).to_list(length=None)
     return {str(recipe["_id"]): recipe for recipe in recipes}
 
 
-async def _ingredient_snapshots(db: AsyncIOMotorDatabase, entries: list[Document]) -> dict[str, Document]:
-    ingredient_ids = sorted({entry["ingredient_uuid"] for entry in entries if entry.get("ingredient_uuid")})
+async def _ingredient_snapshots(
+    db: AsyncIOMotorDatabase, entries: list[Document]
+) -> dict[str, Document]:
+    ingredient_ids = sorted(
+        {entry["ingredient_uuid"] for entry in entries if entry.get("ingredient_uuid")}
+    )
     if not ingredient_ids:
         return {}
-    ingredients = await db.ingredient.find({"_id": {"$in": ingredient_ids}}).to_list(length=None)
+    ingredients = await db.ingredient.find({"_id": {"$in": ingredient_ids}}).to_list(
+        length=None
+    )
     return {str(ingredient["_id"]): ingredient for ingredient in ingredients}
 
 
@@ -253,7 +314,9 @@ def _entries_collection(db: AsyncIOMotorDatabase) -> AsyncIOMotorCollection:
 
 
 def _date_filter(start: date, end: date, *, limit_to_active: bool) -> dict[str, Any]:
-    query: dict[str, Any] = {"date": {"$gte": start.isoformat(), "$lte": end.isoformat()}}
+    query: dict[str, Any] = {
+        "date": {"$gte": start.isoformat(), "$lte": end.isoformat()}
+    }
     if limit_to_active:
         query["status"] = "active"
     return query
@@ -280,13 +343,18 @@ def _calendar_slots(
             continue
         key = (slot_date, slot_code)
         slot = slots_by_key.setdefault(key, _empty_slot(slot_date, slot_code))
-        item = _meal_item_from_entry(entry, slot, recipe_snapshots, ingredient_snapshots)
+        item = _meal_item_from_entry(
+            entry, slot, recipe_snapshots, ingredient_snapshots
+        )
         if item is not None:
             slot["items"].append(item)
 
     for slot in slots_by_key.values():
         slot["items"].sort(key=lambda item: item["position"])
-    return sorted(slots_by_key.values(), key=lambda slot: (slot["date"], _slot_position(slot["slot_code"], meal_slots)))
+    return sorted(
+        slots_by_key.values(),
+        key=lambda slot: (slot["date"], _slot_position(slot["slot_code"], meal_slots)),
+    )
 
 
 def _scheduled_slots(
@@ -318,9 +386,15 @@ def _scheduled_slots(
             slot = _empty_slot(current.isoformat(), slot_code)
             rule = rules_by_key.get((week_parity, "regular", day_name, slot_code))
             if rule is not None:
-                member_ids = [str(member_id) for member_id in rule.get("member_ids", [])]
+                member_ids = [
+                    str(member_id) for member_id in rule.get("member_ids", [])
+                ]
                 slot["member_ids"] = member_ids if schedule_mode == "members" else []
-                slot["headcount"] = len(member_ids) if schedule_mode == "members" and member_ids else rule.get("headcount")
+                slot["headcount"] = (
+                    len(member_ids)
+                    if schedule_mode == "members" and member_ids
+                    else rule.get("headcount")
+                )
                 slot["headcount_source"] = "household_schedule"
             slots[(slot["date"], slot_code)] = slot
         current += timedelta(days=1)
@@ -353,13 +427,19 @@ def _meal_item_from_entry(
         "headcount": headcount,
         "member_ids": member_ids,
         "recipe_uuid": recipe_uuid if item_type == "recipe" else None,
-        "recipe_snapshot": _recipe_snapshot(recipe, recipe_uuid, headcount) if item_type == "recipe" else None,
+        "recipe_snapshot": _recipe_snapshot(recipe, recipe_uuid, headcount)
+        if item_type == "recipe"
+        else None,
         "recipe_status": recipe.get("status") if recipe else None,
         "recipe_modified": False,
         "ingredient_uuid": ingredient_uuid if item_type == "ingredient" else None,
-        "ingredient_name": _ingredient_name(ingredient, ingredient_uuid) if item_type == "ingredient" else None,
+        "ingredient_name": _ingredient_name(ingredient, ingredient_uuid)
+        if item_type == "ingredient"
+        else None,
         "ingredient_quantity": 1 if item_type == "ingredient" else None,
-        "ingredient_unit": _optional_str(ingredient.get("unit")) if ingredient else None,
+        "ingredient_unit": _optional_str(ingredient.get("unit"))
+        if ingredient
+        else None,
         "note": note,
         "legacy_id": entry.get("legacy_id"),
     }
@@ -399,7 +479,9 @@ def _empty_slot(slot_date: str, slot_code: str) -> dict[str, Any]:
     }
 
 
-def _recipe_snapshot(recipe: Document | None, recipe_uuid: str | None, headcount: int | None) -> dict[str, Any] | None:
+def _recipe_snapshot(
+    recipe: Document | None, recipe_uuid: str | None, headcount: int | None
+) -> dict[str, Any] | None:
     if recipe_uuid is None:
         return None
     servings = recipe.get("servings") if recipe else None
@@ -408,7 +490,9 @@ def _recipe_snapshot(recipe: Document | None, recipe_uuid: str | None, headcount
     return {
         "recipe_uuid": recipe_uuid,
         "title": _optional_str(recipe.get("name")) if recipe else "Recette",
-        "short_description": _optional_str(recipe.get("description")) if recipe else None,
+        "short_description": _optional_str(recipe.get("description"))
+        if recipe
+        else None,
         "servings_default": servings,
         "total_duration_min": recipe.get("total_duration_min") if recipe else None,
         "ingredients": [],
@@ -417,7 +501,9 @@ def _recipe_snapshot(recipe: Document | None, recipe_uuid: str | None, headcount
     }
 
 
-def _ingredient_name(ingredient: Document | None, ingredient_uuid: str | None) -> str | None:
+def _ingredient_name(
+    ingredient: Document | None, ingredient_uuid: str | None
+) -> str | None:
     if ingredient is None:
         return ingredient_uuid
     return _optional_str(ingredient.get("name")) or ingredient_uuid
@@ -446,7 +532,9 @@ def _household_member_payload(member: Document) -> dict[str, Any]:
     }
 
 
-def _household_schedule_payload(schedule: Document, rules: list[Document]) -> dict[str, Any]:
+def _household_schedule_payload(
+    schedule: Document, rules: list[Document]
+) -> dict[str, Any]:
     return {
         "uuid": str(schedule["_id"]),
         "version": schedule.get("version", 1),
