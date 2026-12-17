@@ -192,51 +192,49 @@ def build_portability_service(
     routines = _required(service.member_meal_routine_repository, "member routines")
     vacations = _required(service.school_vacation_period_repository, "school vacations")
 
-    async def list_preferences() -> list[BaseModel]:
+    async def list_preferences() -> list[Any]:
         value = await preferences.get_singleton()
         return [value] if value else []
 
-    async def read_preferences(uuid) -> BaseModel | None:
+    async def read_preferences(uuid) -> Any | None:
         value = await preferences.get_singleton()
         return value if value and value.uuid == uuid else None
 
-    async def save_preferences(entity: BaseModel) -> BaseModel:
+    async def save_preferences(entity: Any) -> Any:
         return await preferences.save_singleton(
             TenantPreferences.model_validate(entity)
         )
 
-    async def list_schedule() -> list[BaseModel]:
+    async def list_schedule() -> list[Any]:
         schedule = await schedules.get_singleton()
         if schedule is None:
             return []
         rules = await schedules.list_rules(schedule.uuid)
         return [HouseholdScheduleBundle(schedule=schedule, rules=rules)]
 
-    async def read_schedule(uuid) -> BaseModel | None:
+    async def read_schedule(uuid) -> Any | None:
         values = await list_schedule()
         return values[0] if values and values[0].uuid == uuid else None
 
-    async def save_schedule(entity: BaseModel) -> BaseModel:
+    async def save_schedule(entity: Any) -> Any:
         bundle = HouseholdScheduleBundle.model_validate(entity)
         saved = await schedules.save_singleton(bundle.schedule)
         rules = await schedules.replace_rules(saved.uuid, bundle.rules)
         return HouseholdScheduleBundle(schedule=saved, rules=rules)
 
-    async def create_routine(entity: BaseModel) -> BaseModel:
+    async def create_routine(entity: Any) -> Any:
         return await routines.create(MemberMealRoutine.model_validate(entity))
 
-    async def update_routine(current: BaseModel, entity: BaseModel) -> BaseModel:
+    async def update_routine(current: Any, entity: Any) -> Any:
         value = MemberMealRoutine.model_validate(entity).model_copy(
             update={"version": current.version}
         )
         return await routines.save(value, current.version)
 
-    async def save_member(entity: BaseModel) -> BaseModel:
+    async def save_member(entity: Any) -> Any:
         return await members.save(HouseholdMember.model_validate(entity))
 
-    async def update_repository(
-        repository, current: BaseModel, entity: BaseModel
-    ) -> BaseModel:
+    async def update_repository(repository, current: Any, entity: Any) -> Any:
         value = entity.model_copy(update={"version": current.version})
         return await repository.update(value)
 
