@@ -10,6 +10,7 @@ from domain.models.tenant_preferences import (
     TenantPreferenceExclusions,
     TenantPreferenceFavorites,
     TenantPreferences,
+    UnitSystem,
 )
 
 
@@ -37,16 +38,28 @@ class MealSlotDefinitionSchema(BaseModel):
 
 def default_meal_slot_schemas() -> list[MealSlotDefinitionSchema]:
     return [
-        MealSlotDefinitionSchema(code="lunch", label="Déjeuner", position=0, local_time=time(12, 0)),
-        MealSlotDefinitionSchema(code="dinner", label="Dîner", position=1, local_time=time(20, 0)),
+        MealSlotDefinitionSchema(
+            code="lunch", label="Déjeuner", position=0, local_time=time(12, 0)
+        ),
+        MealSlotDefinitionSchema(
+            code="dinner", label="Dîner", position=1, local_time=time(20, 0)
+        ),
     ]
 
 
 class TenantPreferencesUpdateSchema(BaseModel):
-    exclusions: TenantPreferenceExclusionsSchema = Field(default_factory=TenantPreferenceExclusionsSchema)
-    favorites: TenantPreferenceFavoritesSchema = Field(default_factory=TenantPreferenceFavoritesSchema)
-    meal_slots: list[MealSlotDefinitionSchema] = Field(default_factory=default_meal_slot_schemas)
+    exclusions: TenantPreferenceExclusionsSchema = Field(
+        default_factory=TenantPreferenceExclusionsSchema
+    )
+    favorites: TenantPreferenceFavoritesSchema = Field(
+        default_factory=TenantPreferenceFavoritesSchema
+    )
+    meal_slots: list[MealSlotDefinitionSchema] = Field(
+        default_factory=default_meal_slot_schemas
+    )
     timezone: str = "Europe/Paris"
+    locale: str = Field(default="fr-FR", pattern=r"^[a-z]{2}(?:-[A-Z]{2})?$")
+    unit_system: UnitSystem = UnitSystem.metric
 
     @field_validator("timezone")
     @classmethod
@@ -60,19 +73,35 @@ class TenantPreferencesUpdateSchema(BaseModel):
 
 
 class TenantPreferencesSchema(BaseSchema):
-    exclusions: TenantPreferenceExclusionsSchema = Field(default_factory=TenantPreferenceExclusionsSchema)
-    favorites: TenantPreferenceFavoritesSchema = Field(default_factory=TenantPreferenceFavoritesSchema)
-    meal_slots: list[MealSlotDefinitionSchema] = Field(default_factory=default_meal_slot_schemas)
+    exclusions: TenantPreferenceExclusionsSchema = Field(
+        default_factory=TenantPreferenceExclusionsSchema
+    )
+    favorites: TenantPreferenceFavoritesSchema = Field(
+        default_factory=TenantPreferenceFavoritesSchema
+    )
+    meal_slots: list[MealSlotDefinitionSchema] = Field(
+        default_factory=default_meal_slot_schemas
+    )
     timezone: str = "Europe/Paris"
+    locale: str = "fr-FR"
+    unit_system: UnitSystem = UnitSystem.metric
 
 
-def tenant_preferences_update_payload_to_domain(payload: TenantPreferencesUpdateSchema) -> TenantPreferences:
+def tenant_preferences_update_payload_to_domain(
+    payload: TenantPreferencesUpdateSchema,
+) -> TenantPreferences:
     return TenantPreferences(
-        exclusions=TenantPreferenceExclusions.model_validate(payload.exclusions.model_dump()),
-        favorites=TenantPreferenceFavorites.model_validate(payload.favorites.model_dump()),
+        exclusions=TenantPreferenceExclusions.model_validate(
+            payload.exclusions.model_dump()
+        ),
+        favorites=TenantPreferenceFavorites.model_validate(
+            payload.favorites.model_dump()
+        ),
         meal_slots=[
             MealSlotDefinition.model_validate(slot.model_dump(exclude_none=True))
             for slot in sorted(payload.meal_slots, key=lambda item: item.position)
         ],
         timezone=payload.timezone,
+        locale=payload.locale,
+        unit_system=payload.unit_system,
     )
