@@ -12,6 +12,7 @@ from adapters.output.memory.repository import (
 from application.services.meal_plan_service import MealPlanService, SlotPatchOperation
 from domain.models.enums import (
     DayOfWeek,
+    Gender,
     HeadcountSource,
     MemberType,
     MealItemType,
@@ -248,6 +249,42 @@ def scheduled_members_service(repo, logger):
         household_schedule_repository=InMemoryHouseholdScheduleRepository(),
         school_vacation_period_repository=InMemorySchoolVacationPeriodRepository(),
     )
+
+
+async def test_identical_household_member_creation_is_idempotent(
+    scheduled_members_service,
+):
+    first = await scheduled_members_service.create_household_member(
+        HouseholdMember(
+            name="Alice",
+            member_type=MemberType.RESIDENT,
+            gender=Gender.FEMALE,
+            birth_year=1990,
+            color="#2E8B57",
+        )
+    )
+    replay = await scheduled_members_service.create_household_member(
+        HouseholdMember(
+            name="alice",
+            member_type=MemberType.RESIDENT,
+            gender=Gender.FEMALE,
+            birth_year=1990,
+            color="#2e8b57",
+        )
+    )
+    homonym = await scheduled_members_service.create_household_member(
+        HouseholdMember(
+            name="Alice",
+            member_type=MemberType.RESIDENT,
+            gender=Gender.FEMALE,
+            birth_year=2018,
+            color="#2E8B57",
+        )
+    )
+
+    assert replay.uuid == first.uuid
+    assert homonym.uuid != first.uuid
+    assert len(await scheduled_members_service.list_household_members()) == 2
 
 
 async def test_household_membership_link_is_unique_and_reversible(
