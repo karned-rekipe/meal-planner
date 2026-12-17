@@ -1,10 +1,20 @@
 from datetime import time
+from enum import StrEnum
+import re
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from arclith.domain.models.entity import Entity
+
+
+_LOCALE = re.compile(r"^[a-z]{2}(?:-[A-Z]{2})?$")
+
+
+class UnitSystem(StrEnum):
+    metric = "metric"
+    imperial = "imperial"
 
 
 class MealSlotDefinition(BaseModel):
@@ -41,8 +51,12 @@ class MealSlotDefinition(BaseModel):
 
 def default_meal_slots() -> list[MealSlotDefinition]:
     return [
-        MealSlotDefinition(code="lunch", label="Déjeuner", position=0, local_time=time(12, 0)),
-        MealSlotDefinition(code="dinner", label="Dîner", position=1, local_time=time(20, 0)),
+        MealSlotDefinition(
+            code="lunch", label="Déjeuner", position=0, local_time=time(12, 0)
+        ),
+        MealSlotDefinition(
+            code="dinner", label="Dîner", position=1, local_time=time(20, 0)
+        ),
     ]
 
 
@@ -56,10 +70,16 @@ class TenantPreferenceFavorites(BaseModel):
 
 
 class TenantPreferences(Entity):
-    exclusions: TenantPreferenceExclusions = Field(default_factory=TenantPreferenceExclusions)
-    favorites: TenantPreferenceFavorites = Field(default_factory=TenantPreferenceFavorites)
+    exclusions: TenantPreferenceExclusions = Field(
+        default_factory=TenantPreferenceExclusions
+    )
+    favorites: TenantPreferenceFavorites = Field(
+        default_factory=TenantPreferenceFavorites
+    )
     meal_slots: list[MealSlotDefinition] = Field(default_factory=default_meal_slots)
     timezone: str = "Europe/Paris"
+    locale: str = "fr-FR"
+    unit_system: UnitSystem = UnitSystem.metric
 
     @field_validator("timezone")
     @classmethod
@@ -69,6 +89,14 @@ class TenantPreferences(Entity):
             ZoneInfo(normalized)
         except ZoneInfoNotFoundError as exc:
             raise ValueError("timezone must be a valid IANA timezone") from exc
+        return normalized
+
+    @field_validator("locale")
+    @classmethod
+    def locale_must_be_canonical(cls, value: str) -> str:
+        normalized = value.strip()
+        if not _LOCALE.fullmatch(normalized):
+            raise ValueError("locale must use a canonical language-region tag")
         return normalized
 
     @model_validator(mode="after")
