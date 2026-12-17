@@ -894,7 +894,24 @@ class MealPlanService(BaseService[MealPlan]):
     async def create_household_member(self, member: HouseholdMember) -> HouseholdMember:
         if self._household_member_repo is None:
             return member
+        for existing in await self._household_member_repo.list_all():
+            if self._same_household_member_creation(existing, member):
+                return existing
         return await self._household_member_repo.save(member)
+
+    @staticmethod
+    def _same_household_member_creation(
+        existing: HouseholdMember,
+        requested: HouseholdMember,
+    ) -> bool:
+        """Recognize an exact replay without conflating distinct homonyms."""
+        return (
+            existing.name.casefold() == requested.name.casefold()
+            and existing.member_type is requested.member_type
+            and existing.gender is requested.gender
+            and existing.birth_year == requested.birth_year
+            and existing.color.casefold() == requested.color.casefold()
+        )
 
     async def update_household_member(
         self,

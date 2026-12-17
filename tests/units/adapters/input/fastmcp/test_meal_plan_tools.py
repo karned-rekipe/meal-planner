@@ -412,20 +412,23 @@ async def test_household_schedule_tools(client):
 
 
 async def test_household_member_tools(client):
+    payload = {
+        "name": "Aubin",
+        "member_type": "resident",
+        "gender": "male",
+        "birth_year": 2016,
+        "color": "#2E8B57",
+    }
     created = _data(
         await client.call_tool(
             "create_household_member",
-            {
-                "payload": {
-                    "name": "Aubin",
-                    "member_type": "resident",
-                    "gender": "male",
-                    "birth_year": 2016,
-                    "color": "#2E8B57",
-                },
-            },
+            {"payload": payload},
         )
     )
+    replay = _data(
+        await client.call_tool("create_household_member", {"payload": payload})
+    )
+    assert replay["uuid"] == created["uuid"]
     listed = _data(await client.call_tool("list_household_members", {}))
     assert [member["uuid"] for member in listed] == [created["uuid"]]
 
