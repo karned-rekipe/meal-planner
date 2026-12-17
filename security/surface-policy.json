@@ -520,6 +520,33 @@
       ]
     },
     {
+      "operation_id": "export_portability_v1_portability_export_get",
+      "method": "GET",
+      "path": "/v1/portability/export",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "portability:read",
+      "roles": ["admin"]
+    },
+    {
+      "operation_id": "dry_run_import_v1_portability_imports__import_id__dry_run_post",
+      "method": "POST",
+      "path": "/v1/portability/imports/{import_id}/dry-run",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "portability:write",
+      "roles": ["admin"]
+    },
+    {
+      "operation_id": "apply_import_v1_portability_imports__import_id__apply_post",
+      "method": "POST",
+      "path": "/v1/portability/imports/{import_id}/apply",
+      "authentication": "bearer",
+      "tenant": "required",
+      "permission": "portability:write",
+      "roles": ["admin"]
+    },
+    {
       "operation_id": "get_preferences_v1_tenant_preferences__get",
       "method": "GET",
       "path": "/v1/tenant-preferences/",

@@ -235,6 +235,32 @@ class MealPlanService(BaseService[MealPlan]):
         self._max_calendar_days = max_calendar_days
         self._idempotency_cache: dict[str, MealPlan] = {}
 
+    @property
+    def meal_plan_repository(self) -> MealPlanRepository:
+        return self._meal_plan_repo
+
+    @property
+    def tenant_preferences_repository(self) -> TenantPreferencesRepository | None:
+        return self._tenant_preferences_repo
+
+    @property
+    def household_schedule_repository(self) -> HouseholdScheduleRepository | None:
+        return self._household_schedule_repo
+
+    @property
+    def household_member_repository(self) -> HouseholdMemberRepository | None:
+        return self._household_member_repo
+
+    @property
+    def member_meal_routine_repository(self) -> MemberMealRoutineRepository | None:
+        return self._member_meal_routine_repo
+
+    @property
+    def school_vacation_period_repository(
+        self,
+    ) -> SchoolVacationPeriodRepository | None:
+        return self._school_vacation_period_repo
+
     async def create(
         self, entity: MealPlan, idempotency_key: str | None = None
     ) -> MealPlan:
