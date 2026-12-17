@@ -88,6 +88,47 @@ def test_require_auth_fn_is_cached() -> None:
     dependencies._get_require_auth_fn.cache_clear()
 
 
+def test_portability_auth_skips_only_the_user_license_validator() -> None:
+    import adapters.input.fastapi.dependencies as dependencies
+
+    config = SimpleNamespace(
+        keycloak=SimpleNamespace(
+            url="http://keycloak:8080", realm="test", audience="meal-planner-api"
+        ),
+        cache=SimpleNamespace(jwks_ttl=3600),
+        license=SimpleNamespace(role="licensed"),
+    )
+    regular_auth = MagicMock(name="regular_auth")
+    portability_auth = MagicMock(name="portability_auth")
+    make_require_auth = MagicMock(side_effect=[regular_auth, portability_auth])
+    license_validator = MagicMock(name="license_validator")
+
+    dependencies._get_require_auth_fn.cache_clear()
+    with (
+        patch.object(dependencies, "_get_config", return_value=config),
+        patch(
+            "arclith.adapters.input.fastapi.auth.make_require_auth",
+            make_require_auth,
+        ),
+        patch(
+            "arclith.adapters.input.license.validator.RoleLicenseValidator",
+            return_value=license_validator,
+        ),
+    ):
+        assert dependencies._get_require_auth_fn() is regular_auth
+        assert (
+            dependencies._get_require_auth_fn(enforce_license=False)
+            is portability_auth
+        )
+
+    assert (
+        make_require_auth.call_args_list[0].kwargs["license_validator"]
+        is license_validator
+    )
+    assert make_require_auth.call_args_list[1].kwargs["license_validator"] is None
+    dependencies._get_require_auth_fn.cache_clear()
+
+
 def test_require_auth_raises_without_keycloak_config() -> None:
     import adapters.input.fastapi.dependencies as dependencies
 

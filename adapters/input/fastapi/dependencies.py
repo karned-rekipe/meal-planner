@@ -119,7 +119,7 @@ class _IssuerValidatingDecoder:
 
 
 @cache
-def _get_require_auth_fn() -> Callable:
+def _get_require_auth_fn(*, enforce_license: bool = True) -> Callable:
     from arclith.adapters.input.fastapi.auth import make_require_auth
     from arclith.adapters.input.jwt.decoder import JWTDecoder
     from arclith.adapters.input.license.validator import RoleLicenseValidator
@@ -143,7 +143,9 @@ def _get_require_auth_fn() -> Callable:
         issuer,
     )
     license_validator = (
-        RoleLicenseValidator(config.license.role) if config.license else None
+        RoleLicenseValidator(config.license.role)
+        if enforce_license and config.license
+        else None
     )
     return make_require_auth(
         jwt_decoder=cast("JWTDecoder", decoder),
@@ -228,7 +230,7 @@ async def require_portability_request(
             yield context
         return
     try:
-        claims = await _get_require_auth_fn()(credentials)
+        claims = await _get_require_auth_fn(enforce_license=False)(credentials)
         raw_scope = claims.get("scope", "")
         scopes = frozenset(raw_scope.split()) if isinstance(raw_scope, str) else frozenset()
         if "tenant:portability" not in scopes:
