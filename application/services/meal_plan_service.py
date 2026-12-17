@@ -697,9 +697,19 @@ class MealPlanService(BaseService[MealPlan]):
             )
             tasks = list(plan.preparation_tasks)
             tasks[task_index] = updated_task
+            slots = (
+                self._sync_task_with_recipe_preparation(
+                    plan.slots,
+                    tasks,
+                    updated_task,
+                )
+                if status is not None
+                else plan.slots
+            )
             updated_plan = plan.model_copy(
                 update={
                     "preparation_tasks": tasks,
+                    "slots": slots,
                     "version": plan.version + 1,
                     "updated_at": datetime.now(timezone.utc),
                 },
@@ -707,6 +717,63 @@ class MealPlanService(BaseService[MealPlan]):
             await self._meal_plan_repo.update(updated_plan)
             return updated_task, updated_plan.version
         raise InvalidMealPlanOperation(f"preparation task {task_uuid} not found")
+
+    @staticmethod
+    def _sync_task_with_recipe_preparation(
+        slots: list[MealSlot],
+        tasks: list[PreparationTask],
+        updated_task: PreparationTask,
+    ) -> list[MealSlot]:
+        """Reflect a backplanning task in the matching recipe preparation step."""
+        item_uuid = updated_task.source_meal_item_uuid
+        step_uuid = updated_task.source_step_uuid
+        if item_uuid is None or step_uuid is None:
+            return slots
+
+        step_id = f"step:{step_uuid}"
+        step_is_completed = any(
+            task.source_meal_item_uuid == item_uuid
+            and task.source_step_uuid == step_uuid
+            and task.status == PreparationTaskStatus.COMPLETED
+            for task in tasks
+        )
+        updated_slots: list[MealSlot] = []
+        for slot in slots:
+            updated_items: list[MealItem] = []
+            slot_changed = False
+            for item in slot.items:
+                if item.uuid != item_uuid or item.item_type != MealItemType.RECIPE:
+                    updated_items.append(item)
+                    continue
+
+                progress = item.preparation_progress or RecipePreparationProgress(
+                    target_servings=(
+                        len(item.member_ids)
+                        or item.headcount
+                        or (item.recipe_snapshot.servings_default if item.recipe_snapshot else 1)
+                    )
+                )
+                completed_step_ids = list(progress.completed_step_ids)
+                if step_is_completed and step_id not in completed_step_ids:
+                    completed_step_ids.append(step_id)
+                elif not step_is_completed:
+                    completed_step_ids = [
+                        candidate
+                        for candidate in completed_step_ids
+                        if candidate != step_id
+                    ]
+                updated_items.append(item.model_copy(update={
+                    "preparation_progress": progress.model_copy(update={
+                        "completed_step_ids": completed_step_ids,
+                    }),
+                }))
+                slot_changed = True
+            updated_slots.append(
+                slot.model_copy(update={"items": updated_items})
+                if slot_changed
+                else slot
+            )
+        return updated_slots
 
     async def reconcile_preparation_tasks(
         self, uuid: UUID, expected_version: int

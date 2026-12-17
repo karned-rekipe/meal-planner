@@ -272,6 +272,73 @@ async def test_completed_task_is_retained_when_source_disappears(repo, logger):
     assert any(warning.code == "completed_task_retained" for warning in updated.preparation_warnings)
 
 
+async def test_task_status_updates_the_matching_recipe_preparation_step(repo, logger):
+    service = _service(repo, logger)
+    step_uuid = uuid7()
+    snapshot = _snapshot(constraints=[RecipePreparationConstraintSnapshot(
+        key="marinade",
+        label="Préparer la marinade",
+        kind="marinating",
+        duration_type="passive",
+        duration_minutes=12 * 60,
+        reminder_lead_minutes=60,
+        source_step_uuid=step_uuid,
+        source_step_rank=1,
+    )])
+    created = await service.create(_plan(snapshot)[0])
+    start_task = next(task for task in created.preparation_tasks if task.kind.value == "start")
+    reminder_task = next(task for task in created.preparation_tasks if task.kind.value == "reminder")
+
+    _, version = await service.update_preparation_task(
+        start_task.uuid,
+        expected_plan_version=created.version,
+        status=PreparationTaskStatus.COMPLETED,
+    )
+    with_start_completed = await service.read(created.uuid)
+
+    assert with_start_completed is not None
+    prepared_item = next(
+        item for slot in with_start_completed.slots for item in slot.items
+    )
+    assert prepared_item.preparation_progress is not None
+    assert prepared_item.preparation_progress.completed_step_ids == [
+        f"step:{step_uuid}"
+    ]
+
+    _, version = await service.update_preparation_task(
+        reminder_task.uuid,
+        expected_plan_version=version,
+        status=PreparationTaskStatus.COMPLETED,
+    )
+    _, version = await service.update_preparation_task(
+        start_task.uuid,
+        expected_plan_version=version,
+        status=PreparationTaskStatus.TODO,
+    )
+    with_reminder_completed = await service.read(created.uuid)
+
+    assert with_reminder_completed is not None
+    prepared_item = next(
+        item for slot in with_reminder_completed.slots for item in slot.items
+    )
+    assert prepared_item.preparation_progress is not None
+    assert prepared_item.preparation_progress.completed_step_ids == [
+        f"step:{step_uuid}"
+    ]
+
+    await service.update_preparation_task(
+        reminder_task.uuid,
+        expected_plan_version=version,
+        status=PreparationTaskStatus.TODO,
+    )
+    reopened = await service.read(created.uuid)
+
+    assert reopened is not None
+    prepared_item = next(item for slot in reopened.slots for item in slot.items)
+    assert prepared_item.preparation_progress is not None
+    assert prepared_item.preparation_progress.completed_step_ids == []
+
+
 async def test_backplanning_uses_elapsed_utc_time_across_spring_dst(repo, logger):
     service = _service(repo, logger)
     snapshot = _snapshot(constraints=[RecipePreparationConstraintSnapshot(
