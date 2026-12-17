@@ -6,7 +6,10 @@ from fastapi import HTTPException, Request
 from fastapi.routing import APIRoute
 from uuid import UUID
 
-from adapters.input.fastapi.dependencies import require_authenticated_request
+from adapters.input.fastapi.dependencies import (
+    require_authenticated_request,
+    require_portability_request,
+)
 from adapters.input.fastapi.security import (
     api_documentation_kwargs,
     enforce_local_bypass_request,
@@ -82,10 +85,29 @@ def test_every_registered_business_route_requires_authentication() -> None:
     assert business_routes
     assert all(
         any(
-            dependency.call is require_authenticated_request
+            dependency.call in {require_authenticated_request, require_portability_request}
             for dependency in route.dependant.dependencies
         )
         for route in business_routes
+    )
+
+
+def test_portability_routes_require_machine_portability_scope() -> None:
+    from main import app
+
+    portability_routes = [
+        route
+        for route in app.routes
+        if isinstance(route, APIRoute) and route.path.startswith("/v1/portability/")
+    ]
+
+    assert portability_routes
+    assert all(
+        any(
+            dependency.call is require_portability_request
+            for dependency in route.dependant.dependencies
+        )
+        for route in portability_routes
     )
 
 

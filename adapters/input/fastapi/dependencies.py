@@ -5,6 +5,7 @@ from functools import cache
 import os
 from pathlib import Path
 from typing import Annotated, Any, Callable, cast
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -198,6 +199,73 @@ async def require_authenticated_request(
                 "message": "Le stockage du tenant est indisponible",
                 "request_id": context.request_id,
             },
+        ) from exc
+    request.state.tenant_context = context
+    token = set_current_tenant_context(context)
+    caller_token = set_current_caller_identity(
+        CallerIdentity(
+            authorization=request.headers.get("Authorization"),
+            tenant_id=str(context.tenant_id),
+            request_id=context.request_id,
+        )
+    )
+    try:
+        yield context
+    finally:
+        reset_current_caller_identity(caller_token)
+        reset_current_tenant_context(token)
+        from arclith.adapters.context import set_tenant_context
+
+        set_tenant_context(AdapterTenantContext())
+
+
+async def require_portability_request(
+    request: Request,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_http_bearer)],
+) -> AsyncIterator[TenantContext]:
+    if _is_auth_disabled():
+        async for context in require_authenticated_request(request, credentials):
+            yield context
+        return
+    try:
+        claims = await _get_require_auth_fn()(credentials)
+        raw_scope = claims.get("scope", "")
+        scopes = frozenset(raw_scope.split()) if isinstance(raw_scope, str) else frozenset()
+        if "tenant:portability" not in scopes:
+            raise TenantContextError("insufficient_scope", "Scope de portabilité requis", 403)
+        subject = claims.get("sub")
+        raw_tenant_id = request.headers.get("X-Rekipe-Tenant-Id")
+        if not isinstance(subject, str) or not subject or not raw_tenant_id:
+            raise TenantContextError("invalid_token", "Contexte machine incomplet", 401)
+        tenant_id = UUID(raw_tenant_id)
+        if str(tenant_id) != raw_tenant_id.lower():
+            raise ValueError("non canonical tenant id")
+        context = TenantContext(
+            user_id=subject,
+            tenant_id=tenant_id,
+            membership_id=uuid5(
+                NAMESPACE_URL,
+                f"rekipe-portability:{subject}:{tenant_id}",
+            ),
+            roles=frozenset({"admin"}),
+            request_id=request.headers.get("X-Request-Id") or str(uuid4()),
+            actor_type="service",
+            scopes=scopes,
+        )
+    except (TenantContextError, ValueError) as exc:
+        error = (
+            exc
+            if isinstance(exc, TenantContextError)
+            else TenantContextError("invalid_tenant", "Le tenant cible est invalide", 403)
+        )
+        raise _tenant_http_error(error, request) from exc
+    authorize_rest_request(request, context)
+    try:
+        await _inject_from_tenant_id(str(context.tenant_id))
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "tenant_storage_unavailable", "request_id": context.request_id},
         ) from exc
     request.state.tenant_context = context
     token = set_current_tenant_context(context)
