@@ -5,7 +5,7 @@ from typing import Any, cast
 from uuid import UUID as StdUUID
 
 from arclith.adapters.output.mongodb.config import MongoDBConfig
-from arclith.adapters.output.mongodb.repository import MongoDBRepository
+from adapters.output.mongodb.repositories.portability_repository import PortabilityMongoRepository
 from arclith.domain.ports.logger import Logger
 from uuid6 import uuid7
 
@@ -18,7 +18,7 @@ MEAL_PLAN_DOCUMENT_TYPE = "meal_plan"
 LEGACY_ENTRY_DOCUMENT_TYPE = "legacy_entry"
 
 
-class MongoDBMealPlanRepository(MongoDBRepository[MealPlan], MealPlanRepository):
+class MongoDBMealPlanRepository(PortabilityMongoRepository[MealPlan], MealPlanRepository):
     def __init__(self, config: MongoDBConfig, logger: Logger) -> None:
         super().__init__(config, MealPlan, logger)
 
@@ -27,6 +27,9 @@ class MongoDBMealPlanRepository(MongoDBRepository[MealPlan], MealPlanRepository)
         doc["_id"] = doc.pop("uuid")
         doc["document_type"] = MEAL_PLAN_DOCUMENT_TYPE
         return doc
+
+    def _portability_filter(self) -> dict[str, Any]:
+        return self._meal_plan_match({"deleted_at": None})
 
     async def read(self, uuid: StdUUID) -> MealPlan | None:
         async with self._collection() as col:

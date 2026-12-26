@@ -6,7 +6,7 @@ from pymongo import ASCENDING
 from pymongo.errors import DuplicateKeyError
 
 from arclith.adapters.output.mongodb.config import MongoDBConfig
-from arclith.adapters.output.mongodb.repository import MongoDBRepository
+from adapters.output.mongodb.repositories.portability_repository import PortabilityMongoRepository
 from arclith.domain.ports.logger import Logger
 from domain.models.enums import MemberType
 from domain.models.household_member import HouseholdMember
@@ -15,7 +15,7 @@ from domain.ports.output.household_member_repository import HouseholdMemberRepos
 
 
 class MongoDBHouseholdMemberRepository(
-    MongoDBRepository[HouseholdMember],
+    PortabilityMongoRepository[HouseholdMember],
     HouseholdMemberRepository,
 ):
     def __init__(self, config: MongoDBConfig, logger: Logger) -> None:

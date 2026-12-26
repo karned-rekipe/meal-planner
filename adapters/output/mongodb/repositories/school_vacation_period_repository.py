@@ -2,7 +2,7 @@ from datetime import date
 from typing import Any
 
 from arclith.adapters.output.mongodb.config import MongoDBConfig
-from arclith.adapters.output.mongodb.repository import MongoDBRepository
+from adapters.output.mongodb.repositories.portability_repository import PortabilityMongoRepository
 from arclith.domain.ports.logger import Logger
 from domain.models.enums import SchoolZone, VacationPeriodSource
 from domain.models.school_vacation_period import SchoolVacationPeriod
@@ -10,7 +10,7 @@ from domain.ports.output.school_vacation_period_repository import SchoolVacation
 
 
 class MongoDBSchoolVacationPeriodRepository(
-    MongoDBRepository[SchoolVacationPeriod],
+    PortabilityMongoRepository[SchoolVacationPeriod],
     SchoolVacationPeriodRepository,
 ):
     def __init__(self, config: MongoDBConfig, logger: Logger) -> None:
