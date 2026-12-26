@@ -3,7 +3,7 @@ from typing import Any
 from uuid import UUID
 
 from arclith.adapters.output.mongodb.config import MongoDBConfig
-from arclith.adapters.output.mongodb.repository import MongoDBRepository
+from adapters.output.mongodb.repositories.portability_repository import PortabilityMongoRepository
 from arclith.domain.ports.logger import Logger
 from domain.exceptions import VersionConflict
 from domain.models.member_meal_routine import MemberMealRoutine
@@ -11,7 +11,7 @@ from domain.ports.output.member_meal_routine_repository import MemberMealRoutine
 
 
 class MongoDBMemberMealRoutineRepository(
-    MongoDBRepository[MemberMealRoutine],
+    PortabilityMongoRepository[MemberMealRoutine],
     MemberMealRoutineRepository,
 ):
     def __init__(self, config: MongoDBConfig, logger: Logger) -> None:

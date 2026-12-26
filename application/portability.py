@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 from typing import Any
@@ -38,6 +38,8 @@ class EntityBinding:
     read: Callable[[Any], Awaitable[Any | None]]
     create: Callable[[Any], Awaitable[Any]]
     update: Callable[[Any, Any], Awaitable[Any]]
+    stream: Callable[[], AsyncIterator[Any]] | None = None
+    count: Callable[[], Awaitable[int]] | None = None
 
 
 class PortabilityValidationError(ValueError):
@@ -54,9 +56,10 @@ class MealPlannerPortabilityService:
         self.bindings = bindings
         self._by_name = {binding.name: binding for binding in bindings}
 
-    async def export_lines(self) -> AsyncIterator[bytes]:
+    async def export_lines(self, expected_count: int | None = None) -> AsyncIterator[bytes]:
+        exported = 0
         for binding in self.bindings:
-            for entity in await binding.list_all():
+            async for entity in self._entities(binding):
                 envelope = {
                     "type": binding.name,
                     "schema_version": self.schema_version,
@@ -70,12 +73,32 @@ class MealPlannerPortabilityService:
                     ).encode()
                     + b"\n"
                 )
+                exported += 1
+        if expected_count is not None and exported != expected_count:
+            raise PortabilityValidationError(
+                "export_changed", "Le nombre d'objets a changé pendant l'export"
+            )
 
     async def object_count(self) -> int:
         count = 0
         for binding in self.bindings:
-            count += len(await binding.list_all())
+            count += await self._count(binding)
         return count
+
+    @staticmethod
+    async def _entities(binding: EntityBinding) -> AsyncIterator[Any]:
+        if binding.stream is not None:
+            async for entity in binding.stream():
+                yield entity
+        else:
+            for entity in await binding.list_all():
+                yield entity
+
+    @staticmethod
+    async def _count(binding: EntityBinding) -> int:
+        if binding.count is not None:
+            return await binding.count()
+        return len(await binding.list_all())
 
     async def validate(
         self,
@@ -126,7 +149,7 @@ class MealPlannerPortabilityService:
             )
         if strategy == "replace_empty_tenant":
             for binding in self.bindings:
-                if await binding.list_all():
+                if await self._count(binding):
                     raise PortabilityValidationError(
                         "tenant_not_empty",
                         "Le tenant cible n'est pas vide",
@@ -255,40 +278,46 @@ def build_portability_service(
             save_schedule,
             lambda _current, entity: save_schedule(entity),
         ),
-        EntityBinding(
-            "household_member",
-            HouseholdMember,
-            members.list_all,
-            members.find,
-            save_member,
-            lambda _current, entity: save_member(entity),
+        _with_stream(
+            EntityBinding(
+                "household_member", HouseholdMember, members.list_all, members.find,
+                save_member, lambda _current, entity: save_member(entity),
+            ),
+            members,
         ),
-        EntityBinding(
-            "member_meal_routine",
-            MemberMealRoutine,
-            routines.list_all,
-            routines.find,
-            create_routine,
-            update_routine,
+        _with_stream(
+            EntityBinding(
+                "member_meal_routine", MemberMealRoutine, routines.list_all,
+                routines.find, create_routine, update_routine,
+            ),
+            routines,
         ),
-        EntityBinding(
-            "school_vacation_period",
-            SchoolVacationPeriod,
-            vacations.find_all,
-            vacations.read,
-            vacations.create,
-            lambda current, entity: update_repository(vacations, current, entity),
+        _with_stream(
+            EntityBinding(
+                "school_vacation_period", SchoolVacationPeriod, vacations.find_all,
+                vacations.read, vacations.create,
+                lambda current, entity: update_repository(vacations, current, entity),
+            ),
+            vacations,
         ),
-        EntityBinding(
-            "meal_plan",
-            MealPlan,
-            meal_plans.find_all,
-            meal_plans.read,
-            meal_plans.create,
-            lambda current, entity: update_repository(meal_plans, current, entity),
+        _with_stream(
+            EntityBinding(
+                "meal_plan", MealPlan, meal_plans.find_all, meal_plans.read,
+                meal_plans.create,
+                lambda current, entity: update_repository(meal_plans, current, entity),
+            ),
+            meal_plans,
         ),
     )
     return MealPlannerPortabilityService(bindings)
+
+
+def _with_stream(binding: EntityBinding, repository: Any) -> EntityBinding:
+    stream = getattr(repository, "stream_portability", None)
+    count = getattr(repository, "count_portability", None)
+    if callable(stream) and callable(count):
+        return replace(binding, stream=stream, count=count)
+    return binding
 
 
 def _required(value: Any | None, name: str) -> Any:

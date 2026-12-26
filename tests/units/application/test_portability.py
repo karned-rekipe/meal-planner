@@ -5,8 +5,13 @@ from hashlib import sha256
 from uuid import UUID
 
 from pydantic import BaseModel
+import pytest
 
-from application.portability import EntityBinding, MealPlannerPortabilityService
+from application.portability import (
+    EntityBinding,
+    MealPlannerPortabilityService,
+    PortabilityValidationError,
+)
 
 
 class PortableItem(BaseModel):
@@ -18,9 +23,18 @@ class PortableItem(BaseModel):
 class FakeRepository:
     def __init__(self) -> None:
         self.items: dict[UUID, PortableItem] = {}
+        self.streamed = 0
 
     async def list_all(self) -> list[BaseModel]:
         return list(self.items.values())
+
+    async def stream_portability(self) -> AsyncIterator[BaseModel]:
+        for item in self.items.values():
+            self.streamed += 1
+            yield item
+
+    async def count_portability(self) -> int:
+        return len(self.items)
 
     async def read(self, uuid: UUID) -> BaseModel | None:
         return self.items.get(uuid)
@@ -40,6 +54,35 @@ class FakeRepository:
 async def _lines(content: bytes) -> AsyncIterator[bytes]:
     for line in content.splitlines(keepends=True):
         yield line
+
+
+async def test_export_streams_without_loading_all() -> None:
+    source = FakeRepository()
+    for number in range(250):
+        item = PortableItem(uuid=UUID(int=number + 1), name=f"item-{number}")
+        source.items[item.uuid] = item
+    exporter = MealPlannerPortabilityService((EntityBinding(
+        "item", PortableItem, source.list_all, source.read, source.create, source.update,
+        source.stream_portability, source.count_portability,
+    ),))
+
+    assert await exporter.object_count() == 250
+    stream = exporter.export_lines(expected_count=250)
+    assert b'"name":"item-0"' in await anext(stream)
+    assert source.streamed == 1
+    assert len([line async for line in stream]) == 249
+
+
+async def test_export_fails_if_object_count_changes() -> None:
+    source = FakeRepository()
+    item = PortableItem(uuid=UUID(int=1), name="item")
+    source.items[item.uuid] = item
+    exporter = MealPlannerPortabilityService((EntityBinding(
+        "item", PortableItem, source.list_all, source.read, source.create, source.update,
+        source.stream_portability, source.count_portability,
+    ),))
+    with pytest.raises(PortabilityValidationError, match="changé"):
+        _ = [line async for line in exporter.export_lines(expected_count=2)]
 
 
 async def test_export_import_replay_does_not_duplicate_planning_objects() -> None:
