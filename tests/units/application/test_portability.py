@@ -56,6 +56,36 @@ async def _lines(content: bytes) -> AsyncIterator[bytes]:
         yield line
 
 
+@pytest.mark.parametrize("existing", [False, True])
+async def test_import_rejects_an_unpersisted_change(existing: bool) -> None:
+    class SilentFailureRepository(FakeRepository):
+        async def create(self, entity: BaseModel) -> BaseModel:
+            return entity
+
+        async def update(self, current: BaseModel, entity: BaseModel) -> BaseModel:
+            return entity
+
+    source = FakeRepository()
+    target = SilentFailureRepository()
+    item = PortableItem(uuid=UUID(int=86), name="imported")
+    source.items[item.uuid] = item
+    if existing:
+        target.items[item.uuid] = item.model_copy(update={"name": "old"})
+    exporter = MealPlannerPortabilityService((EntityBinding(
+        "item", PortableItem, source.list_all, source.read, source.create, source.update,
+    ),))
+    importer = MealPlannerPortabilityService((EntityBinding(
+        "item", PortableItem, target.list_all, target.read, target.create, target.update,
+    ),))
+    content = b"".join([line async for line in exporter.export_lines()])
+
+    with pytest.raises(PortabilityValidationError) as error:
+        await importer.apply(_lines(content), expected_sha256=sha256(content).hexdigest(),
+                             strategy="merge")
+
+    assert error.value.code == "persisted_mismatch"
+
+
 async def test_export_streams_without_loading_all() -> None:
     source = FakeRepository()
     for number in range(250):
