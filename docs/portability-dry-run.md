@@ -4,5 +4,9 @@ Le rapport de simulation comprend `planned.create`, `planned.update` et `planned
 
 `linked_membership_ids` liste les adhésions associées aux personnes importées.
 Une adhésion associée à plusieurs personnes est refusée pendant la simulation.
+Une association est également refusée si une autre personne du foyer cible
+utilise déjà le même compte. La revalidation avant confirmation détecte aussi
+un conflit apparu depuis la première simulation ; l'unicité reste imposée par
+le stockage en cas de modification concurrente après cette vérification.
 L'orchestrateur confronte ces identifiants à l'inventaire du foyer cible : le
 planning ne déduit pas lui-même l'identité ni les droits d'un compte.
