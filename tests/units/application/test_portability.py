@@ -12,6 +12,8 @@ from application.portability import (
     MealPlannerPortabilityService,
     PortabilityValidationError,
 )
+from domain.models.enums import MemberType
+from domain.models.household_member import HouseholdMember
 
 
 class PortableItem(BaseModel):
@@ -54,6 +56,31 @@ class FakeRepository:
 async def _lines(content: bytes) -> AsyncIterator[bytes]:
     for line in content.splitlines(keepends=True):
         yield line
+
+
+async def test_preview_inventories_linked_memberships_and_rejects_duplicates() -> None:
+    source, target = FakeRepository(), FakeRepository()
+    membership_id = UUID("019b2e68-0000-7000-8000-000000000086")
+    first = HouseholdMember(name="A", member_type=MemberType.RESIDENT,
+                            color="#123456", membership_id=membership_id)
+    second = HouseholdMember(name="B", member_type=MemberType.RESIDENT,
+                             color="#234567", membership_id=membership_id)
+    source.items[first.uuid] = first  # type: ignore[assignment]
+    exporter = MealPlannerPortabilityService((EntityBinding(
+        "household_member", HouseholdMember, source.list_all, source.read, source.create, source.update,
+    ),))
+    importer = MealPlannerPortabilityService((EntityBinding(
+        "household_member", HouseholdMember, target.list_all, target.read, target.create, target.update,
+    ),))
+    content = b"".join([line async for line in exporter.export_lines()])
+    result = await importer.validate(_lines(content), expected_sha256=sha256(content).hexdigest())
+    assert result["linked_membership_ids"] == [str(membership_id)]
+    assert result["writes_performed"] is False and not target.items
+    source.items[second.uuid] = second  # type: ignore[assignment]
+    content = b"".join([line async for line in exporter.export_lines()])
+    with pytest.raises(PortabilityValidationError) as error:
+        await importer.validate(_lines(content), expected_sha256=sha256(content).hexdigest())
+    assert error.value.code == "duplicate_membership_link" and not target.items
 
 
 @pytest.mark.parametrize("existing", [False, True])

@@ -49,6 +49,17 @@ class PortabilityValidationError(ValueError):
         self.message = message
 
 
+def _collect_membership(name: str, entity: Any, linked: set[str]) -> None:
+    if name != "household_member" or entity.membership_id is None:
+        return
+    membership_id = str(entity.membership_id)
+    if membership_id in linked:
+        raise PortabilityValidationError(
+            "duplicate_membership_link", "Plusieurs personnes utilisent le même compte"
+        )
+    linked.add(membership_id)
+
+
 class MealPlannerPortabilityService:
     schema_version = "1.0"
 
@@ -112,6 +123,7 @@ class MealPlannerPortabilityService:
         target_state = hashlib.sha256()
         collisions: list[dict[str, str]] = []
         seen: set[tuple[str, str]] = set()
+        linked_memberships: set[str] = set()
         async for raw_line in lines:
             digest.update(raw_line)
             binding, entity = self._parse_line(raw_line)
@@ -121,6 +133,7 @@ class MealPlannerPortabilityService:
                     "duplicate_uuid", f"UUID dupliqué : {key}"
                 )
             seen.add(key)
+            _collect_membership(binding.name, entity, linked_memberships)
             counts[binding.name] += 1
             existing = await binding.read(entity.uuid)
             version = None if existing is None else getattr(existing, "version", None)
@@ -151,9 +164,9 @@ class MealPlannerPortabilityService:
             "planned": planned,
             "target_state_sha256": target_state.hexdigest(),
             "collisions": collisions,
+            "linked_membership_ids": sorted(linked_memberships),
             "warnings": [],
         }
-
     async def apply(
         self,
         lines: AsyncIterator[bytes],

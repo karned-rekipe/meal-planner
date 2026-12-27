@@ -1,3 +1,8 @@
 # Simulation de portabilité
 
 Le rapport de simulation comprend `planned.create`, `planned.update` et `planned.unchanged` : les deux premiers sont des changements possibles en cas de fusion. `target_state_sha256` représente l'état cible lu lors de l'analyse et permet à l'orchestrateur de détecter un changement avant application. La simulation ne modifie aucune donnée ; les chiffres sont des estimations liées à cet état, pas une transaction inter-domaines.
+
+`linked_membership_ids` liste les adhésions associées aux personnes importées.
+Une adhésion associée à plusieurs personnes est refusée pendant la simulation.
+L'orchestrateur confronte ces identifiants à l'inventaire du foyer cible : le
+planning ne déduit pas lui-même l'identité ni les droits d'un compte.
