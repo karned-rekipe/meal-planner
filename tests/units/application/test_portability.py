@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from hashlib import sha256
+import json
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 from uuid import UUID
 
 from pydantic import BaseModel
@@ -11,9 +14,14 @@ from application.portability import (
     EntityBinding,
     MealPlannerPortabilityService,
     PortabilityValidationError,
+    build_portability_service,
 )
-from domain.models.enums import MemberType
+from adapters.output.memory.repositories.household_schedule_repository import InMemoryHouseholdScheduleRepository
+from adapters.output.memory.repositories.tenant_preferences_repository import InMemoryTenantPreferencesRepository
+from domain.models.enums import DayOfWeek, MemberType, SchoolPeriodType, SchoolZone, WeekParity
 from domain.models.household_member import HouseholdMember
+from domain.models.household_schedule import HouseholdSchedule, HouseholdScheduleRule
+from domain.models.tenant_preferences import TenantPreferences
 
 
 class PortableItem(BaseModel):
@@ -60,6 +68,101 @@ class FakeRepository:
 async def _lines(content: bytes) -> AsyncIterator[bytes]:
     for line in content.splitlines(keepends=True):
         yield line
+
+
+def _singletons(preferences, schedules) -> MealPlannerPortabilityService:
+    unused = MagicMock()
+    return build_portability_service(SimpleNamespace(
+        tenant_preferences_repository=preferences,
+        household_schedule_repository=schedules,
+        household_member_repository=unused,
+        member_meal_routine_repository=unused,
+        school_vacation_period_repository=unused,
+        meal_plan_repository=unused,
+    ))
+
+
+async def test_singleton_preferences_preview_replace_and_replay() -> None:
+    source, target = InMemoryTenantPreferencesRepository(), InMemoryTenantPreferencesRepository()
+    source_settings = TenantPreferences(timezone="Europe/London")
+    target_settings = TenantPreferences(timezone="Europe/Paris")
+    await source.save_singleton(source_settings)
+    await target.save_singleton(target_settings)
+    exporter = _singletons(source, InMemoryHouseholdScheduleRepository())
+    importer = _singletons(target, InMemoryHouseholdScheduleRepository())
+    source_binding = exporter._by_name["tenant_preferences"]
+    target_binding = importer._by_name["tenant_preferences"]
+    source_service = MealPlannerPortabilityService((source_binding,))
+    target_service = MealPlannerPortabilityService((target_binding,))
+    content = b"".join([line async for line in source_service.export_lines()])
+    digest = sha256(content).hexdigest()
+    preview = await target_service.validate(_lines(content), expected_sha256=digest)
+    assert preview["planned"] == {"create": 0, "update": 1, "unchanged": 0}
+    assert preview["collisions"][0]["target_uuid"] == str(target_settings.uuid)
+    assert await target.get_singleton() == target_settings
+    await target.save_singleton(target_settings.model_copy(update={"timezone": "Europe/Madrid"}))
+    edited = await target_service.validate(_lines(content), expected_sha256=digest)
+    assert edited["target_state_sha256"] != preview["target_state_sha256"]
+    await target.save_singleton(target_settings)
+    await target.delete(target_settings.uuid)
+    replacement = target_settings.model_copy(update={"uuid": UUID(int=900)})
+    await target.save_singleton(replacement)
+    changed = await target_service.validate(_lines(content), expected_sha256=digest)
+    assert changed["target_state_sha256"] != preview["target_state_sha256"]
+    await target.delete(replacement.uuid)
+    await target.save_singleton(target_settings)
+    with pytest.raises(PortabilityValidationError, match="Collision"):
+        await target_service.apply(_lines(content), expected_sha256=digest, strategy="reject")
+    assert await target.get_singleton() == target_settings
+    result = await target_service.apply(_lines(content), expected_sha256=digest, strategy="merge")
+    saved = await target.get_singleton()
+    assert saved is not None and saved.uuid == target_settings.uuid and saved.timezone == "Europe/London"
+    assert result["updated"] == 1 and result["verified"] is True
+    replay = await target_service.apply(_lines(content), expected_sha256=digest, strategy="merge")
+    assert replay["unchanged"] == 1
+
+
+async def test_singleton_schedule_retains_target_id_and_remaps_rule_parent() -> None:
+    source, target = InMemoryHouseholdScheduleRepository(), InMemoryHouseholdScheduleRepository()
+    source_schedule = HouseholdSchedule(school_zone=SchoolZone.B)
+    target_schedule = HouseholdSchedule(school_zone=SchoolZone.A)
+    await source.save_singleton(source_schedule)
+    await target.save_singleton(target_schedule)
+    rule = HouseholdScheduleRule(household_schedule_id=source_schedule.uuid,
+                                 week_parity=WeekParity.EVEN, school_period_type=SchoolPeriodType.REGULAR,
+                                 day_of_week=DayOfWeek.MONDAY, meal_slot_code="lunch",
+                                 headcount=1, member_ids=[UUID(int=123)])
+    await source.replace_rules(source_schedule.uuid, [rule])
+    exporter = _singletons(InMemoryTenantPreferencesRepository(), source)
+    importer = _singletons(InMemoryTenantPreferencesRepository(), target)
+    source_service = MealPlannerPortabilityService((exporter._by_name["household_schedule"],))
+    target_service = MealPlannerPortabilityService((importer._by_name["household_schedule"],))
+    content = b"".join([line async for line in source_service.export_lines()])
+    digest = sha256(content).hexdigest()
+    preview = await target_service.validate(_lines(content), expected_sha256=digest)
+    assert preview["planned"]["update"] == 1
+    result = await target_service.apply(_lines(content), expected_sha256=digest, strategy="merge")
+    saved = await target.get_singleton()
+    rules = await target.list_rules(target_schedule.uuid)
+    assert saved is not None and saved.uuid == target_schedule.uuid and saved.school_zone == SchoolZone.B
+    assert len(rules) == 1 and rules[0].household_schedule_id == target_schedule.uuid
+    assert result["updated"] == 1 and result["verified"] is True
+    replay = await target_service.apply(_lines(content), expected_sha256=digest, strategy="merge")
+    assert replay["unchanged"] == 1
+
+
+async def test_multiple_singleton_documents_are_refused_in_preview() -> None:
+    source = InMemoryTenantPreferencesRepository()
+    await source.save_singleton(TenantPreferences())
+    service = _singletons(source, InMemoryHouseholdScheduleRepository())
+    singleton = MealPlannerPortabilityService((service._by_name["tenant_preferences"],))
+    content = b"".join([line async for line in singleton.export_lines()])
+    second = json.loads(content)
+    second["data"]["uuid"] = str(UUID(int=999))
+    content += (json.dumps(second) + "\n").encode()
+    with pytest.raises(PortabilityValidationError) as error:
+        await singleton.validate(_lines(content), expected_sha256=sha256(content).hexdigest())
+    assert error.value.code == "duplicate_uuid"
 
 
 async def test_preview_inventories_linked_memberships_and_rejects_duplicates() -> None:

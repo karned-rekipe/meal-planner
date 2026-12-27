@@ -1,6 +1,6 @@
 # Simulation de portabilité
 
-Le rapport de simulation comprend `planned.create`, `planned.update` et `planned.unchanged` : les deux premiers sont des changements possibles en cas de fusion. `target_state_sha256` représente l'état cible lu lors de l'analyse et permet à l'orchestrateur de détecter un changement avant application. La simulation ne modifie aucune donnée ; les chiffres sont des estimations liées à cet état, pas une transaction inter-domaines.
+Le rapport de simulation comprend `planned.create`, `planned.update` et `planned.unchanged` : les deux premiers sont des changements possibles en cas de fusion. `target_state_sha256` représente les contenus cibles lus lors de l'analyse et permet à l'orchestrateur de détecter un changement avant application, même si la version n'a pas été incrémentée. La simulation ne modifie aucune donnée ; les chiffres sont des estimations liées à cet état, pas une transaction inter-domaines.
 
 `linked_membership_ids` liste les adhésions associées aux personnes importées.
 Une adhésion associée à plusieurs personnes est refusée pendant la simulation.
@@ -10,3 +10,9 @@ un conflit apparu depuis la première simulation ; l'unicité reste imposée par
 le stockage en cas de modification concurrente après cette vérification.
 L'orchestrateur confronte ces identifiants à l'inventaire du foyer cible : le
 planning ne déduit pas lui-même l'identité ni les droits d'un compte.
+
+Les préférences et la configuration de présence sont des singletons : un
+singleton existant est une collision même si l'archive utilise un autre UUID.
+Le rapport indique l'UUID source et `target_uuid`, l'identifiant local qui sera
+conservé. L'empreinte inclut le contenu complet de l'objet cible. Une
+seconde entrée du même singleton est refusée, même avec un UUID différent.
