@@ -139,6 +139,7 @@ class MealPlannerPortabilityService:
         digest = hashlib.sha256()
         counts = {binding.name: 0 for binding in self.bindings}
         planned = {"create": 0, "update": 0, "unchanged": 0}
+        identical = {binding.name: 0 for binding in self.bindings}
         target_state = hashlib.sha256()
         collisions: list[dict[str, str]] = []
         seen: set[tuple[str, str]] = set()
@@ -170,6 +171,7 @@ class MealPlannerPortabilityService:
                 planned["create"] += 1
             elif _same_bound_entity(binding, existing, entity):
                 planned["unchanged"] += 1
+                identical[binding.name] += 1
             else:
                 planned["update"] += 1
                 collisions.append({"type": binding.name, "uuid": str(entity.uuid),
@@ -178,11 +180,19 @@ class MealPlannerPortabilityService:
             raise PortabilityValidationError(
                 "content_checksum_invalid", "Checksum invalide"
             )
+        target_counts = {binding.name: await self._count(binding) for binding in self.bindings}
+        empty_import_ready = all(
+            count <= 1 if binding.singleton else count == identical[binding.name]
+            for binding in self.bindings
+            for count in (target_counts[binding.name],)
+        )
         return {
             "valid": True,
             "writes_performed": False,
             "object_count": sum(counts.values()),
             "counts": counts,
+            "target_counts": target_counts,
+            "empty_import_ready": empty_import_ready,
             "planned": planned,
             "target_state_sha256": target_state.hexdigest(),
             "collisions": collisions,
