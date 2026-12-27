@@ -99,6 +99,7 @@ async def test_singleton_preferences_preview_replace_and_replay(strategy: str) -
     digest = sha256(content).hexdigest()
     preview = await target_service.validate(_lines(content), expected_sha256=digest)
     assert preview["planned"] == {"create": 0, "update": 1, "unchanged": 0}
+    assert preview["empty_import_ready"] is True
     assert preview["collisions"][0]["target_uuid"] == str(target_settings.uuid)
     assert await target.get_singleton() == target_settings
     await target.save_singleton(target_settings.model_copy(update={"timezone": "Europe/Madrid"}))
@@ -444,3 +445,28 @@ async def test_dry_run_counts_creations_updates_and_unchanged_without_writes() -
     assert (result["created"], result["updated"], result["unchanged"]) == (1, 1, 1)
     replay = await importer.validate(_lines(content), expected_sha256=digest)
     assert replay["planned"] == {"create": 0, "update": 0, "unchanged": 3}
+
+
+@pytest.mark.parametrize("state,ready", [("empty", True), ("partial", True), ("foreign", False), ("changed", False)])
+async def test_empty_import_preview_detects_existing_target_data(state: str, ready: bool) -> None:
+    source, target = FakeRepository(), FakeRepository()
+    first = PortableItem(uuid=UUID(int=101), name="premier")
+    second = PortableItem(uuid=UUID(int=102), name="second")
+    source.items.update({first.uuid: first, second.uuid: second})
+    if state == "partial":
+        target.items[first.uuid] = first
+    elif state == "foreign":
+        foreign = PortableItem(uuid=UUID(int=103), name="autre")
+        target.items[foreign.uuid] = foreign
+    elif state == "changed":
+        target.items[first.uuid] = first.model_copy(update={"name": "modifié"})
+    exporter = MealPlannerPortabilityService((EntityBinding("item", PortableItem, source.list_all, source.read, source.create, source.update),))
+    importer = MealPlannerPortabilityService((EntityBinding("item", PortableItem, target.list_all, target.read, target.create, target.update),))
+    content = b"".join([line async for line in exporter.export_lines()])
+    original = dict(target.items)
+
+    report = await importer.validate(_lines(content), expected_sha256=sha256(content).hexdigest())
+
+    assert report["empty_import_ready"] is ready
+    assert report["target_counts"] == {"item": len(original)}
+    assert target.items == original
