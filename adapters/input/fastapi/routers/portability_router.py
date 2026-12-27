@@ -71,9 +71,10 @@ class PortabilityRouter:
                 expected_sha256=checksum,
             )
             return await self._service.apply(
-                _file_lines(path),
+                None,
                 expected_sha256=checksum,
                 strategy=request.headers.get("X-Rekipe-Collision-Strategy", ""),
+                source_path=path,
             )
         except PortabilityValidationError as exc:
             raise _invalid(exc) from exc

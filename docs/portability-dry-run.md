@@ -16,3 +16,11 @@ singleton existant est une collision même si l'archive utilise un autre UUID.
 Le rapport indique l'UUID source et `target_uuid`, l'identifiant local qui sera
 conservé. L'empreinte inclut le contenu complet de l'objet cible. Une
 seconde entrée du même singleton est refusée, même avec un UUID différent.
+
+La stratégie interne de foyer vide accepte les réglages uniques déjà présents
+et les remplace par ceux de l'archive après confirmation. Les autres données
+présentes doivent être un sous-ensemble identique à l'archive : toute donnée
+supplémentaire ou différente bloque avant écriture. Le flux et ses identifiants
+sont validés entièrement avant l'application. Cette reprise ne constitue pas
+une transaction entre domaines et reste désactivée par l'orchestrateur tant que
+le parcours complet n'est pas prêt.
