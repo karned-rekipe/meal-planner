@@ -40,6 +40,7 @@ class EntityBinding:
     update: Callable[[Any, Any], Awaitable[Any]]
     stream: Callable[[], AsyncIterator[Any]] | None = None
     count: Callable[[], Awaitable[int]] | None = None
+    find_linked: Callable[[Any], Awaitable[Any | None]] | None = None
 
 
 class PortabilityValidationError(ValueError):
@@ -58,6 +59,20 @@ def _collect_membership(name: str, entity: Any, linked: set[str]) -> None:
             "duplicate_membership_link", "Plusieurs personnes utilisent le même compte"
         )
     linked.add(membership_id)
+
+
+async def _check_target_membership(binding: EntityBinding, entity: Any) -> None:
+    if binding.name != "household_member" or entity.membership_id is None:
+        return
+    if binding.find_linked is None:
+        raise PortabilityValidationError(
+            "membership_validation_unavailable", "Vérification des comptes indisponible"
+        )
+    linked = await binding.find_linked(entity.membership_id)
+    if linked is not None and linked.uuid != entity.uuid:
+        raise PortabilityValidationError(
+            "duplicate_membership_link", "Ce compte est déjà lié à une autre personne"
+        )
 
 
 class MealPlannerPortabilityService:
@@ -134,6 +149,7 @@ class MealPlannerPortabilityService:
                 )
             seen.add(key)
             _collect_membership(binding.name, entity, linked_memberships)
+            await _check_target_membership(binding, entity)
             counts[binding.name] += 1
             existing = await binding.read(entity.uuid)
             version = None if existing is None else getattr(existing, "version", None)
@@ -324,6 +340,7 @@ def build_portability_service(
             EntityBinding(
                 "household_member", HouseholdMember, members.list_all, members.find,
                 save_member, lambda _current, entity: save_member(entity),
+                find_linked=members.find_by_membership_id,
             ),
             members,
         ),

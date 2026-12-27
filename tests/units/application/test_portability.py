@@ -41,6 +41,10 @@ class FakeRepository:
     async def read(self, uuid: UUID) -> BaseModel | None:
         return self.items.get(uuid)
 
+    async def find_linked(self, membership_id: UUID) -> BaseModel | None:
+        return next((item for item in self.items.values()
+                     if getattr(item, "membership_id", None) == membership_id), None)
+
     async def create(self, entity: BaseModel) -> BaseModel:
         item = PortableItem.model_validate(entity)
         self.items[item.uuid] = item
@@ -71,6 +75,7 @@ async def test_preview_inventories_linked_memberships_and_rejects_duplicates() -
     ),))
     importer = MealPlannerPortabilityService((EntityBinding(
         "household_member", HouseholdMember, target.list_all, target.read, target.create, target.update,
+        find_linked=target.find_linked,
     ),))
     content = b"".join([line async for line in exporter.export_lines()])
     result = await importer.validate(_lines(content), expected_sha256=sha256(content).hexdigest())
@@ -81,6 +86,50 @@ async def test_preview_inventories_linked_memberships_and_rejects_duplicates() -
     with pytest.raises(PortabilityValidationError) as error:
         await importer.validate(_lines(content), expected_sha256=sha256(content).hexdigest())
     assert error.value.code == "duplicate_membership_link" and not target.items
+
+
+async def test_preview_rejects_membership_already_linked_to_another_target_person() -> None:
+    source, target = FakeRepository(), FakeRepository()
+    membership_id = UUID("019b2e68-0000-7000-8000-000000000086")
+    incoming = HouseholdMember(name="A", member_type=MemberType.RESIDENT,
+                               color="#123456", membership_id=membership_id)
+    occupant = HouseholdMember(name="B", member_type=MemberType.RESIDENT,
+                               color="#234567", membership_id=membership_id)
+    source.items[incoming.uuid] = incoming  # type: ignore[assignment]
+    target.items[occupant.uuid] = occupant  # type: ignore[assignment]
+    exporter = MealPlannerPortabilityService((EntityBinding(
+        "household_member", HouseholdMember, source.list_all, source.read, source.create, source.update,
+    ),))
+    importer = MealPlannerPortabilityService((EntityBinding(
+        "household_member", HouseholdMember, target.list_all, target.read, target.create, target.update,
+        find_linked=target.find_linked,
+    ),))
+    content = b"".join([line async for line in exporter.export_lines()])
+    before = dict(target.items)
+    with pytest.raises(PortabilityValidationError) as error:
+        await importer.validate(_lines(content), expected_sha256=sha256(content).hexdigest())
+    assert error.value.code == "duplicate_membership_link"
+    assert target.items == before
+
+    target.items.clear()
+    target.items[incoming.uuid] = incoming  # type: ignore[assignment]
+    report = await importer.validate(_lines(content), expected_sha256=sha256(content).hexdigest())
+    assert report["linked_membership_ids"] == [str(membership_id)]
+    assert report["planned"]["unchanged"] == 1
+
+
+async def test_preview_requires_link_lookup_when_membership_is_present() -> None:
+    target = FakeRepository()
+    incoming = HouseholdMember(name="A", member_type=MemberType.RESIDENT,
+                               color="#123456", membership_id=UUID(int=86))
+    target.items[incoming.uuid] = incoming  # type: ignore[assignment]
+    service = MealPlannerPortabilityService((EntityBinding(
+        "household_member", HouseholdMember, target.list_all, target.read, target.create, target.update,
+    ),))
+    content = b"".join([line async for line in service.export_lines()])
+    with pytest.raises(PortabilityValidationError) as error:
+        await service.validate(_lines(content), expected_sha256=sha256(content).hexdigest())
+    assert error.value.code == "membership_validation_unavailable"
 
 
 @pytest.mark.parametrize("existing", [False, True])
