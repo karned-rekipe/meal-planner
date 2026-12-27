@@ -41,6 +41,8 @@ class EntityBinding:
     stream: Callable[[], AsyncIterator[Any]] | None = None
     count: Callable[[], Awaitable[int]] | None = None
     find_linked: Callable[[Any], Awaitable[Any | None]] | None = None
+    singleton: bool = False
+    same: Callable[[Any, Any], bool] | None = None
 
 
 class PortabilityValidationError(ValueError):
@@ -142,7 +144,7 @@ class MealPlannerPortabilityService:
         async for raw_line in lines:
             digest.update(raw_line)
             binding, entity = self._parse_line(raw_line)
-            key = (binding.name, str(entity.uuid))
+            key = (binding.name, "singleton" if binding.singleton else str(entity.uuid))
             if key in seen:
                 raise PortabilityValidationError(
                     "duplicate_uuid", f"UUID dupliqué : {key}"
@@ -158,16 +160,18 @@ class MealPlannerPortabilityService:
                     "target_version_invalid", "Version de la donnée cible invalide"
                 )
             target_state.update(json.dumps(
-                [binding.name, str(entity.uuid), version],
-                ensure_ascii=True, separators=(",", ":"),
+                [binding.name, str(entity.uuid),
+                 existing.model_dump(mode="json", exclude_computed_fields=True) if existing else None],
+                ensure_ascii=True, sort_keys=True, separators=(",", ":"),
             ).encode() + b"\n")
             if existing is None:
                 planned["create"] += 1
-            elif _same_entity(existing, entity):
+            elif _same_bound_entity(binding, existing, entity):
                 planned["unchanged"] += 1
             else:
                 planned["update"] += 1
-                collisions.append({"type": binding.name, "uuid": str(entity.uuid)})
+                collisions.append({"type": binding.name, "uuid": str(entity.uuid),
+                                   "target_uuid": str(existing.uuid)})
         if digest.hexdigest() != expected_sha256:
             raise PortabilityValidationError(
                 "content_checksum_invalid", "Checksum invalide"
@@ -211,7 +215,7 @@ class MealPlannerPortabilityService:
                 await binding.create(entity)
                 await self._verify_persisted(binding, entity)
                 result["created"] += 1
-            elif _same_entity(current, entity):
+            elif _same_bound_entity(binding, current, entity):
                 result["unchanged"] += 1
             elif strategy == "merge":
                 await binding.update(current, entity)
@@ -231,7 +235,7 @@ class MealPlannerPortabilityService:
     @staticmethod
     async def _verify_persisted(binding: EntityBinding, entity: Any) -> None:
         persisted = await binding.read(entity.uuid)
-        if persisted is None or not _same_entity(persisted, entity):
+        if persisted is None or not _same_bound_entity(binding, persisted, entity):
             raise PortabilityValidationError(
                 "persisted_mismatch",
                 f"Objet importé non vérifié : {binding.name}:{entity.uuid}",
@@ -278,8 +282,7 @@ def build_portability_service(
         return [value] if value else []
 
     async def read_preferences(uuid) -> Any | None:
-        value = await preferences.get_singleton()
-        return value if value and value.uuid == uuid else None
+        return await preferences.get_singleton()
 
     async def save_preferences(entity: Any) -> Any:
         return await preferences.save_singleton(
@@ -295,7 +298,7 @@ def build_portability_service(
 
     async def read_schedule(uuid) -> Any | None:
         values = await list_schedule()
-        return values[0] if values and values[0].uuid == uuid else None
+        return values[0] if values else None
 
     async def save_schedule(entity: Any) -> Any:
         bundle = HouseholdScheduleBundle.model_validate(entity)
@@ -327,6 +330,8 @@ def build_portability_service(
             read_preferences,
             save_preferences,
             lambda _current, entity: save_preferences(entity),
+            singleton=True,
+            same=_same_preferences,
         ),
         EntityBinding(
             "household_schedule",
@@ -335,6 +340,8 @@ def build_portability_service(
             read_schedule,
             save_schedule,
             lambda _current, entity: save_schedule(entity),
+            singleton=True,
+            same=_same_schedule,
         ),
         _with_stream(
             EntityBinding(
@@ -394,3 +401,18 @@ def _same_entity(left: BaseModel, right: BaseModel) -> bool:
         exclude=ignored,
         exclude_computed_fields=True,
     )
+
+
+def _same_bound_entity(binding: EntityBinding, left: BaseModel, right: BaseModel) -> bool:
+    return binding.same(left, right) if binding.same is not None else _same_entity(left, right)
+
+
+def _same_preferences(left: TenantPreferences, right: TenantPreferences) -> bool:
+    return _same_entity(left, right.model_copy(update={"uuid": left.uuid}))
+
+
+def _same_schedule(left: HouseholdScheduleBundle, right: HouseholdScheduleBundle) -> bool:
+    schedule = right.schedule.model_copy(update={"uuid": left.schedule.uuid})
+    rules = [item.model_copy(update={"household_schedule_id": left.schedule.uuid})
+             for item in right.rules]
+    return _same_entity(left, right.model_copy(update={"schedule": schedule, "rules": rules}))
