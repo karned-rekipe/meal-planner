@@ -4,6 +4,8 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 import hashlib
 import json
+from pathlib import Path
+import tempfile
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
@@ -189,48 +191,89 @@ class MealPlannerPortabilityService:
         }
     async def apply(
         self,
-        lines: AsyncIterator[bytes],
+        lines: AsyncIterator[bytes] | None,
         *,
         expected_sha256: str,
         strategy: str,
+        source_path: Path | None = None,
     ) -> dict[str, Any]:
         if strategy not in {"reject", "merge", "replace_empty_tenant"}:
             raise PortabilityValidationError(
                 "collision_strategy_invalid", "Stratégie invalide"
             )
-        if strategy == "replace_empty_tenant":
-            for binding in self.bindings:
-                if await self._count(binding):
-                    raise PortabilityValidationError(
-                        "tenant_not_empty",
-                        "Le tenant cible n'est pas vide",
-                    )
-        digest = hashlib.sha256()
+        if (lines is None) == (source_path is None):
+            raise ValueError("Exactly one input source is required")
         result = {"created": 0, "updated": 0, "unchanged": 0}
-        async for raw_line in lines:
+        with source_path.open("rb") if source_path else tempfile.TemporaryFile() as spool:
+            offsets = await self._index_source(lines, source_path, spool, expected_sha256)
+            if strategy == "replace_empty_tenant":
+                await self._require_empty_or_replay(spool, offsets)
+            for position in offsets:
+                spool.seek(position)
+                binding, entity = self._parse_line(spool.readline())
+                current = await binding.read(entity.uuid)
+                if current is None:
+                    await binding.create(entity)
+                    await self._verify_persisted(binding, entity)
+                    result["created"] += 1
+                elif _same_bound_entity(binding, current, entity):
+                    result["unchanged"] += 1
+                elif strategy == "merge" or (strategy == "replace_empty_tenant" and binding.singleton):
+                    await binding.update(current, entity)
+                    await self._verify_persisted(binding, entity)
+                    result["updated"] += 1
+                else:
+                    raise PortabilityValidationError(
+                        "uuid_collision", f"Collision {binding.name}:{entity.uuid}",
+                    )
+        return {**result, "verified": True, "idempotent": True}
+
+    async def _index_source(
+        self, lines: AsyncIterator[bytes] | None, source_path: Path | None,
+        spool: Any, expected_sha256: str,
+    ) -> list[int]:
+        digest = hashlib.sha256()
+        offsets: list[int] = []
+        seen: set[tuple[str, str]] = set()
+        memberships: set[str] = set()
+        position = 0
+        source = _file_lines(spool) if source_path else lines
+        assert source is not None
+        async for raw_line in source:
             digest.update(raw_line)
             binding, entity = self._parse_line(raw_line)
+            key = (binding.name, "singleton" if binding.singleton else str(entity.uuid))
+            if key in seen:
+                raise PortabilityValidationError("duplicate_uuid", "UUID dupliqué")
+            seen.add(key)
+            _collect_membership(binding.name, entity, memberships)
+            await _check_target_membership(binding, entity)
+            offsets.append(position)
+            position += len(raw_line)
+            if source_path is None:
+                spool.write(raw_line)
+        if digest.hexdigest() != expected_sha256:
+            raise PortabilityValidationError("content_checksum_invalid", "Checksum invalide")
+        return offsets
+
+    async def _require_empty_or_replay(self, spool: Any, offsets: list[int]) -> None:
+        counts = {binding.name: await self._count(binding) for binding in self.bindings if not binding.singleton}
+        matched = dict.fromkeys(counts, 0)
+        for position in offsets:
+            spool.seek(position)
+            binding, entity = self._parse_line(spool.readline())
+            if binding.singleton or not counts[binding.name]:
+                continue
             current = await binding.read(entity.uuid)
             if current is None:
-                await binding.create(entity)
-                await self._verify_persisted(binding, entity)
-                result["created"] += 1
-            elif _same_bound_entity(binding, current, entity):
-                result["unchanged"] += 1
-            elif strategy == "merge":
-                await binding.update(current, entity)
-                await self._verify_persisted(binding, entity)
-                result["updated"] += 1
-            else:
-                raise PortabilityValidationError(
-                    "uuid_collision",
-                    f"Collision {binding.name}:{entity.uuid}",
-                )
-        if digest.hexdigest() != expected_sha256:
-            raise PortabilityValidationError(
-                "content_checksum_invalid", "Checksum invalide"
-            )
-        return {**result, "verified": True, "idempotent": True}
+                continue
+            if not _same_bound_entity(binding, current, entity):
+                raise PortabilityValidationError("tenant_not_empty", "Le tenant cible n'est pas vide")
+            matched[binding.name] += 1
+        for binding in self.bindings:
+            if not binding.singleton and (matched[binding.name] != counts[binding.name]
+                                           or await self._count(binding) != counts[binding.name]):
+                raise PortabilityValidationError("tenant_not_empty", "Le tenant cible n'est pas vide")
 
     @staticmethod
     async def _verify_persisted(binding: EntityBinding, entity: Any) -> None:
@@ -384,6 +427,11 @@ def _with_stream(binding: EntityBinding, repository: Any) -> EntityBinding:
     if callable(stream) and callable(count):
         return replace(binding, stream=stream, count=count)
     return binding
+
+
+async def _file_lines(source: Any) -> AsyncIterator[bytes]:
+    while line := source.readline():
+        yield line
 
 
 def _required(value: Any | None, name: str) -> Any:

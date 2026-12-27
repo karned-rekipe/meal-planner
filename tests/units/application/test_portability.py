@@ -82,7 +82,8 @@ def _singletons(preferences, schedules) -> MealPlannerPortabilityService:
     ))
 
 
-async def test_singleton_preferences_preview_replace_and_replay() -> None:
+@pytest.mark.parametrize("strategy", ["merge", "replace_empty_tenant"])
+async def test_singleton_preferences_preview_replace_and_replay(strategy: str) -> None:
     source, target = InMemoryTenantPreferencesRepository(), InMemoryTenantPreferencesRepository()
     source_settings = TenantPreferences(timezone="Europe/London")
     target_settings = TenantPreferences(timezone="Europe/Paris")
@@ -114,15 +115,16 @@ async def test_singleton_preferences_preview_replace_and_replay() -> None:
     with pytest.raises(PortabilityValidationError, match="Collision"):
         await target_service.apply(_lines(content), expected_sha256=digest, strategy="reject")
     assert await target.get_singleton() == target_settings
-    result = await target_service.apply(_lines(content), expected_sha256=digest, strategy="merge")
+    result = await target_service.apply(_lines(content), expected_sha256=digest, strategy=strategy)
     saved = await target.get_singleton()
     assert saved is not None and saved.uuid == target_settings.uuid and saved.timezone == "Europe/London"
     assert result["updated"] == 1 and result["verified"] is True
-    replay = await target_service.apply(_lines(content), expected_sha256=digest, strategy="merge")
+    replay = await target_service.apply(_lines(content), expected_sha256=digest, strategy=strategy)
     assert replay["unchanged"] == 1
 
 
-async def test_singleton_schedule_retains_target_id_and_remaps_rule_parent() -> None:
+@pytest.mark.parametrize("strategy", ["merge", "replace_empty_tenant"])
+async def test_singleton_schedule_retains_target_id_and_remaps_rule_parent(strategy: str) -> None:
     source, target = InMemoryHouseholdScheduleRepository(), InMemoryHouseholdScheduleRepository()
     source_schedule = HouseholdSchedule(school_zone=SchoolZone.B)
     target_schedule = HouseholdSchedule(school_zone=SchoolZone.A)
@@ -141,13 +143,13 @@ async def test_singleton_schedule_retains_target_id_and_remaps_rule_parent() -> 
     digest = sha256(content).hexdigest()
     preview = await target_service.validate(_lines(content), expected_sha256=digest)
     assert preview["planned"]["update"] == 1
-    result = await target_service.apply(_lines(content), expected_sha256=digest, strategy="merge")
+    result = await target_service.apply(_lines(content), expected_sha256=digest, strategy=strategy)
     saved = await target.get_singleton()
     rules = await target.list_rules(target_schedule.uuid)
     assert saved is not None and saved.uuid == target_schedule.uuid and saved.school_zone == SchoolZone.B
     assert len(rules) == 1 and rules[0].household_schedule_id == target_schedule.uuid
     assert result["updated"] == 1 and result["verified"] is True
-    replay = await target_service.apply(_lines(content), expected_sha256=digest, strategy="merge")
+    replay = await target_service.apply(_lines(content), expected_sha256=digest, strategy=strategy)
     assert replay["unchanged"] == 1
 
 
@@ -163,6 +165,75 @@ async def test_multiple_singleton_documents_are_refused_in_preview() -> None:
     with pytest.raises(PortabilityValidationError) as error:
         await singleton.validate(_lines(content), expected_sha256=sha256(content).hexdigest())
     assert error.value.code == "duplicate_uuid"
+
+
+@pytest.mark.parametrize("use_file", [False, True])
+async def test_empty_tenant_import_resumes_an_identical_subset(tmp_path, use_file: bool) -> None:
+    source, target = FakeRepository(), FakeRepository()
+    first = PortableItem(uuid=UUID(int=101), name="premier")
+    second = PortableItem(uuid=UUID(int=102), name="second")
+    source.items.update({first.uuid: first, second.uuid: second})
+    target.items[first.uuid] = first
+    exporter = MealPlannerPortabilityService((EntityBinding(
+        "item", PortableItem, source.list_all, source.read, source.create, source.update),))
+    importer = MealPlannerPortabilityService((EntityBinding(
+        "item", PortableItem, target.list_all, target.read, target.create, target.update),))
+    content = b"".join([line async for line in exporter.export_lines()])
+    digest = sha256(content).hexdigest()
+    source_path = tmp_path / "source.ndjson"
+    source_path.write_bytes(content)
+    async def apply():
+        return await importer.apply(None if use_file else _lines(content),
+                                    source_path=source_path if use_file else None,
+                                    expected_sha256=digest, strategy="replace_empty_tenant")
+    resumed = await apply()
+    assert resumed["created"] == 1 and resumed["unchanged"] == 1 and resumed["verified"] is True
+    assert target.items == source.items
+    replay = await apply()
+    assert replay["created"] == 0 and replay["unchanged"] == 2
+
+
+async def test_empty_tenant_conflict_is_refused_before_updating_settings() -> None:
+    source_p, target_p = InMemoryTenantPreferencesRepository(), InMemoryTenantPreferencesRepository()
+    source_settings = TenantPreferences(timezone="Europe/London")
+    target_settings = TenantPreferences(timezone="Europe/Paris")
+    await source_p.save_singleton(source_settings)
+    await target_p.save_singleton(target_settings)
+    source, target = FakeRepository(), FakeRepository()
+    incoming = PortableItem(uuid=UUID(int=101), name="source")
+    foreign = PortableItem(uuid=UUID(int=102), name="existant")
+    source.items[incoming.uuid] = incoming
+    target.items[foreign.uuid] = foreign
+    source_bindings = (_singletons(source_p, InMemoryHouseholdScheduleRepository())._by_name["tenant_preferences"],
+                       EntityBinding("item", PortableItem, source.list_all, source.read, source.create, source.update))
+    target_bindings = (_singletons(target_p, InMemoryHouseholdScheduleRepository())._by_name["tenant_preferences"],
+                       EntityBinding("item", PortableItem, target.list_all, target.read, target.create, target.update))
+    exporter, importer = MealPlannerPortabilityService(source_bindings), MealPlannerPortabilityService(target_bindings)
+    content = b"".join([line async for line in exporter.export_lines()])
+    with pytest.raises(PortabilityValidationError) as error:
+        await importer.apply(_lines(content), expected_sha256=sha256(content).hexdigest(),
+                             strategy="replace_empty_tenant")
+    assert error.value.code == "tenant_not_empty"
+    assert await target_p.get_singleton() == target_settings
+    assert target.items == {foreign.uuid: foreign}
+
+
+async def test_apply_checks_checksum_and_duplicate_ids_before_writes() -> None:
+    source, target = FakeRepository(), FakeRepository()
+    item = PortableItem(uuid=UUID(int=101), name="test")
+    source.items[item.uuid] = item
+    exporter = MealPlannerPortabilityService((EntityBinding(
+        "item", PortableItem, source.list_all, source.read, source.create, source.update),))
+    importer = MealPlannerPortabilityService((EntityBinding(
+        "item", PortableItem, target.list_all, target.read, target.create, target.update),))
+    content = b"".join([line async for line in exporter.export_lines()])
+    with pytest.raises(PortabilityValidationError) as error:
+        await importer.apply(_lines(content), expected_sha256="0" * 64, strategy="merge")
+    assert error.value.code == "content_checksum_invalid" and not target.items
+    duplicate = content + content
+    with pytest.raises(PortabilityValidationError) as error:
+        await importer.apply(_lines(duplicate), expected_sha256=sha256(duplicate).hexdigest(), strategy="merge")
+    assert error.value.code == "duplicate_uuid" and not target.items
 
 
 async def test_preview_inventories_linked_memberships_and_rejects_duplicates() -> None:
