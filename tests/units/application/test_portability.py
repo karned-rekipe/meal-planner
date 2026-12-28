@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from datetime import date
 from hashlib import sha256
 import json
 from types import SimpleNamespace
@@ -18,9 +19,12 @@ from application.portability import (
 )
 from adapters.output.memory.repositories.household_schedule_repository import InMemoryHouseholdScheduleRepository
 from adapters.output.memory.repositories.tenant_preferences_repository import InMemoryTenantPreferencesRepository
-from domain.models.enums import DayOfWeek, MemberType, SchoolPeriodType, SchoolZone, WeekParity
+from domain.models.enums import DayOfWeek, MealItemType, MemberType, SchoolPeriodType, SchoolZone, WeekParity
 from domain.models.household_member import HouseholdMember
 from domain.models.household_schedule import HouseholdSchedule, HouseholdScheduleRule
+from domain.models.meal_item import MealItem
+from domain.models.meal_plan import MealPlan
+from domain.models.meal_slot import MealSlot
 from domain.models.tenant_preferences import TenantPreferences
 
 
@@ -68,6 +72,57 @@ class FakeRepository:
 async def _lines(content: bytes) -> AsyncIterator[bytes]:
     for line in content.splitlines(keepends=True):
         yield line
+
+
+async def test_historical_people_missing_from_archive_and_target_are_reported_and_preserved() -> None:
+    class ModelRepository(FakeRepository):
+        async def create(self, entity: BaseModel) -> BaseModel:
+            self.items[entity.uuid] = entity
+            return entity
+
+    source_members, source_plans = ModelRepository(), ModelRepository()
+    target_members, target_plans = ModelRepository(), ModelRepository()
+    source_person = HouseholdMember(name="A", member_type=MemberType.RESIDENT, color="#123456")
+    target_person = HouseholdMember(name="B", member_type=MemberType.RESIDENT, color="#234567")
+    missing_person = UUID(int=444)
+    source_members.items[source_person.uuid] = source_person
+    target_members.items[target_person.uuid] = target_person
+    plan = MealPlan(
+        name="Historique", date_start=date(2026, 1, 1), date_end=date(2026, 1, 1),
+        slots=[MealSlot(date=date(2026, 1, 1), slot_code="lunch",
+                        member_ids=[source_person.uuid, target_person.uuid, missing_person],
+                        items=[MealItem(position=0, item_type=MealItemType.NOTE,
+                                        note="Repas", member_ids=[missing_person])])],
+    )
+    source_plans.items[plan.uuid] = plan
+
+    def bindings(members: ModelRepository, plans: ModelRepository) -> tuple[EntityBinding, ...]:
+        return (
+            EntityBinding("household_member", HouseholdMember, members.list_all, members.read,
+                          members.create, members.update, find_linked=members.find_linked),
+            EntityBinding("meal_plan", MealPlan, plans.list_all, plans.read, plans.create, plans.update),
+        )
+
+    source = MealPlannerPortabilityService(bindings(source_members, source_plans))
+    target = MealPlannerPortabilityService(bindings(target_members, target_plans))
+    content = b"".join([line async for line in source.export_lines()])
+    digest = sha256(content).hexdigest()
+    preview = await target.validate(_lines(content), expected_sha256=digest)
+    assert preview["writes_performed"] is False
+    assert len(preview["warnings"]) == 1 and "1 personne(s)" in preview["warnings"][0]
+    assert not target_plans.items
+    result = await target.apply(_lines(content), expected_sha256=digest, strategy="merge")
+    assert result["verified"] is True
+    persisted = target_plans.items[plan.uuid]
+    assert persisted.slots[0].member_ids == plan.slots[0].member_ids
+    assert persisted.slots[0].items[0].member_ids == [missing_person]
+    assert sha256(content).hexdigest() == digest
+
+    target_members.items[missing_person] = HouseholdMember(
+        uuid=missing_person, name="C", member_type=MemberType.RESIDENT, color="#345678",
+    )
+    preview = await target.validate(_lines(content), expected_sha256=digest)
+    assert preview["warnings"] == []
 
 
 def _singletons(preferences, schedules) -> MealPlannerPortabilityService:

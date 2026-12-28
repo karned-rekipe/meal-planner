@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import tempfile
 from typing import Any
+from uuid import UUID
 
 from pydantic import BaseModel, ValidationError
 
@@ -144,6 +145,7 @@ class MealPlannerPortabilityService:
         collisions: list[dict[str, str]] = []
         seen: set[tuple[str, str]] = set()
         linked_memberships: set[str] = set()
+        historical_people: set[UUID] = set()
         async for raw_line in lines:
             digest.update(raw_line)
             binding, entity = self._parse_line(raw_line)
@@ -153,6 +155,11 @@ class MealPlannerPortabilityService:
                     "duplicate_uuid", f"UUID dupliqué : {key}"
                 )
             seen.add(key)
+            if binding.name == "meal_plan":
+                for slot in entity.slots:
+                    historical_people.update(slot.member_ids)
+                    for item in slot.items:
+                        historical_people.update(item.member_ids)
             _collect_membership(binding.name, entity, linked_memberships)
             await _check_target_membership(binding, entity)
             counts[binding.name] += 1
@@ -180,6 +187,21 @@ class MealPlannerPortabilityService:
             raise PortabilityValidationError(
                 "content_checksum_invalid", "Checksum invalide"
             )
+        warnings: list[str] = []
+        members = self._by_name.get("household_member")
+        if members is not None:
+            missing = 0
+            for person_id in sorted(historical_people):
+                if (
+                    ("household_member", str(person_id)) not in seen
+                    and await members.read(person_id) is None
+                ):
+                    missing += 1
+            if missing:
+                warnings.append(
+                    f"Les repas mentionnent {missing} personne(s) absente(s) "
+                    "du fichier et du foyer cible. Les repas seront conservés."
+                )
         target_counts = {binding.name: await self._count(binding) for binding in self.bindings}
         empty_import_ready = all(
             count <= 1 if binding.singleton else count == identical[binding.name]
@@ -197,7 +219,7 @@ class MealPlannerPortabilityService:
             "target_state_sha256": target_state.hexdigest(),
             "collisions": collisions,
             "linked_membership_ids": sorted(linked_memberships),
-            "warnings": [],
+            "warnings": warnings,
         }
     async def apply(
         self,
