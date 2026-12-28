@@ -128,7 +128,7 @@ async def _spool_verified(request: Request) -> tuple[Path, str]:
                 "Checksum invalide",
             )
         return path, expected
-    except Exception:
+    except BaseException:
         path.unlink(missing_ok=True)
         raise
 
