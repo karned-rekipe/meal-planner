@@ -11,6 +11,11 @@ le stockage en cas de modification concurrente après cette vérification.
 L'orchestrateur confronte ces identifiants à l'inventaire du foyer cible : le
 planning ne déduit pas lui-même l'identité ni les droits d'un compte.
 
+La simulation signale les personnes mentionnées dans des repas mais absentes
+à la fois de l'archive et du foyer cible. Ces références sont conservées afin
+de ne pas supprimer l'historique ; une personne répétée est comptée une seule
+fois. Ce contrôle ne vérifie pas les références aux recettes ou aux ingrédients.
+
 Les préférences et la configuration de présence sont des singletons : un
 singleton existant est une collision même si l'archive utilise un autre UUID.
 Le rapport indique l'UUID source et `target_uuid`, l'identifiant local qui sera
