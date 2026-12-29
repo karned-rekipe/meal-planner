@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
 import hashlib
 import json
 from pathlib import Path
+import sqlite3
 import tempfile
 from typing import Any
 from uuid import UUID
@@ -55,15 +56,13 @@ class PortabilityValidationError(ValueError):
         self.message = message
 
 
-def _collect_membership(name: str, entity: Any, linked: set[str]) -> None:
+def _collect_membership(name: str, entity: Any, seen: _SeenIdentifiers) -> None:
     if name != "household_member" or entity.membership_id is None:
         return
-    membership_id = str(entity.membership_id)
-    if membership_id in linked:
+    if not seen.add("membership", str(entity.membership_id)):
         raise PortabilityValidationError(
             "duplicate_membership_link", "Plusieurs personnes utilisent le même compte"
         )
-    linked.add(membership_id)
 
 
 async def _check_target_membership(binding: EntityBinding, entity: Any) -> None:
@@ -143,65 +142,66 @@ class MealPlannerPortabilityService:
         identical = {binding.name: 0 for binding in self.bindings}
         target_state = hashlib.sha256()
         collisions: list[dict[str, str]] = []
-        seen: set[tuple[str, str]] = set()
-        linked_memberships: set[str] = set()
-        historical_people: set[UUID] = set()
-        async for raw_line in lines:
-            digest.update(raw_line)
-            binding, entity = self._parse_line(raw_line)
-            key = (binding.name, "singleton" if binding.singleton else str(entity.uuid))
-            if key in seen:
+        with _SeenIdentifiers() as seen:
+            async for raw_line in lines:
+                digest.update(raw_line)
+                binding, entity = self._parse_line(raw_line)
+                key = (binding.name, "singleton" if binding.singleton else str(entity.uuid))
+                if not seen.add("entity:" + key[0], key[1]):
+                    raise PortabilityValidationError(
+                        "duplicate_uuid", f"UUID dupliqué : {key}"
+                    )
+                if binding.name == "meal_plan":
+                    for slot in entity.slots:
+                        for person_id in slot.member_ids:
+                            seen.add("historical", str(person_id))
+                        for item in slot.items:
+                            for person_id in item.member_ids:
+                                seen.add("historical", str(person_id))
+                _collect_membership(binding.name, entity, seen)
+                await _check_target_membership(binding, entity)
+                counts[binding.name] += 1
+                existing = await binding.read(entity.uuid)
+                version = None if existing is None else getattr(existing, "version", None)
+                if existing is not None and (type(version) is not int or version < 1):
+                    raise PortabilityValidationError(
+                        "target_version_invalid", "Version de la donnée cible invalide"
+                    )
+                target_state.update(json.dumps(
+                    [binding.name, str(entity.uuid),
+                     existing.model_dump(mode="json", exclude_computed_fields=True) if existing else None],
+                    ensure_ascii=True, sort_keys=True, separators=(",", ":"),
+                ).encode() + b"\n")
+                if existing is None:
+                    planned["create"] += 1
+                elif _same_bound_entity(binding, existing, entity):
+                    planned["unchanged"] += 1
+                    identical[binding.name] += 1
+                else:
+                    planned["update"] += 1
+                    collisions.append({"type": binding.name, "uuid": str(entity.uuid),
+                                       "target_uuid": str(existing.uuid)})
+            if digest.hexdigest() != expected_sha256:
                 raise PortabilityValidationError(
-                    "duplicate_uuid", f"UUID dupliqué : {key}"
+                    "content_checksum_invalid", "Checksum invalide"
                 )
-            seen.add(key)
-            if binding.name == "meal_plan":
-                for slot in entity.slots:
-                    historical_people.update(slot.member_ids)
-                    for item in slot.items:
-                        historical_people.update(item.member_ids)
-            _collect_membership(binding.name, entity, linked_memberships)
-            await _check_target_membership(binding, entity)
-            counts[binding.name] += 1
-            existing = await binding.read(entity.uuid)
-            version = None if existing is None else getattr(existing, "version", None)
-            if existing is not None and (type(version) is not int or version < 1):
-                raise PortabilityValidationError(
-                    "target_version_invalid", "Version de la donnée cible invalide"
-                )
-            target_state.update(json.dumps(
-                [binding.name, str(entity.uuid),
-                 existing.model_dump(mode="json", exclude_computed_fields=True) if existing else None],
-                ensure_ascii=True, sort_keys=True, separators=(",", ":"),
-            ).encode() + b"\n")
-            if existing is None:
-                planned["create"] += 1
-            elif _same_bound_entity(binding, existing, entity):
-                planned["unchanged"] += 1
-                identical[binding.name] += 1
-            else:
-                planned["update"] += 1
-                collisions.append({"type": binding.name, "uuid": str(entity.uuid),
-                                   "target_uuid": str(existing.uuid)})
-        if digest.hexdigest() != expected_sha256:
-            raise PortabilityValidationError(
-                "content_checksum_invalid", "Checksum invalide"
-            )
-        warnings: list[str] = []
-        members = self._by_name.get("household_member")
-        if members is not None:
-            missing = 0
-            for person_id in sorted(historical_people):
-                if (
-                    ("household_member", str(person_id)) not in seen
-                    and await members.read(person_id) is None
-                ):
-                    missing += 1
-            if missing:
-                warnings.append(
-                    f"Les repas mentionnent {missing} personne(s) absente(s) "
-                    "du fichier et du foyer cible. Les repas seront conservés."
-                )
+            warnings: list[str] = []
+            members = self._by_name.get("household_member")
+            if members is not None:
+                missing = 0
+                for identifier in seen.identifiers("historical"):
+                    person_id = UUID(identifier)
+                    if (
+                        not seen.contains("entity:household_member", str(person_id))
+                        and await members.read(person_id) is None
+                    ):
+                        missing += 1
+                if missing:
+                    warnings.append(
+                        f"Les repas mentionnent {missing} personne(s) absente(s) "
+                        "du fichier et du foyer cible. Les repas seront conservés."
+                    )
+            linked_memberships = list(seen.identifiers("membership"))
         target_counts = {binding.name: await self._count(binding) for binding in self.bindings}
         empty_import_ready = all(
             count <= 1 if binding.singleton else count == identical[binding.name]
@@ -218,7 +218,7 @@ class MealPlannerPortabilityService:
             "planned": planned,
             "target_state_sha256": target_state.hexdigest(),
             "collisions": collisions,
-            "linked_membership_ids": sorted(linked_memberships),
+            "linked_membership_ids": linked_memberships,
             "warnings": warnings,
         }
     async def apply(
@@ -237,12 +237,12 @@ class MealPlannerPortabilityService:
             raise ValueError("Exactly one input source is required")
         result = {"created": 0, "updated": 0, "unchanged": 0}
         with source_path.open("rb") if source_path else tempfile.TemporaryFile() as spool:
-            offsets = await self._index_source(lines, source_path, spool, expected_sha256)
+            await self._index_source(lines, source_path, spool, expected_sha256)
             if strategy == "replace_empty_tenant":
-                await self._require_empty_or_replay(spool, offsets)
-            for position in offsets:
-                spool.seek(position)
-                binding, entity = self._parse_line(spool.readline())
+                await self._require_empty_or_replay(spool)
+            spool.seek(0)
+            for raw_line in spool:
+                binding, entity = self._parse_line(raw_line)
                 current = await binding.read(entity.uuid)
                 if current is None:
                     await binding.create(entity)
@@ -263,37 +263,30 @@ class MealPlannerPortabilityService:
     async def _index_source(
         self, lines: AsyncIterator[bytes] | None, source_path: Path | None,
         spool: Any, expected_sha256: str,
-    ) -> list[int]:
+    ) -> None:
         digest = hashlib.sha256()
-        offsets: list[int] = []
-        seen: set[tuple[str, str]] = set()
-        memberships: set[str] = set()
-        position = 0
         source = _file_lines(spool) if source_path else lines
         assert source is not None
-        async for raw_line in source:
-            digest.update(raw_line)
-            binding, entity = self._parse_line(raw_line)
-            key = (binding.name, "singleton" if binding.singleton else str(entity.uuid))
-            if key in seen:
-                raise PortabilityValidationError("duplicate_uuid", "UUID dupliqué")
-            seen.add(key)
-            _collect_membership(binding.name, entity, memberships)
-            await _check_target_membership(binding, entity)
-            offsets.append(position)
-            position += len(raw_line)
-            if source_path is None:
-                spool.write(raw_line)
+        with _SeenIdentifiers() as seen:
+            async for raw_line in source:
+                digest.update(raw_line)
+                binding, entity = self._parse_line(raw_line)
+                identifier = "singleton" if binding.singleton else str(entity.uuid)
+                if not seen.add("entity:" + binding.name, identifier):
+                    raise PortabilityValidationError("duplicate_uuid", "UUID dupliqué")
+                _collect_membership(binding.name, entity, seen)
+                await _check_target_membership(binding, entity)
+                if source_path is None:
+                    spool.write(raw_line)
         if digest.hexdigest() != expected_sha256:
             raise PortabilityValidationError("content_checksum_invalid", "Checksum invalide")
-        return offsets
 
-    async def _require_empty_or_replay(self, spool: Any, offsets: list[int]) -> None:
+    async def _require_empty_or_replay(self, spool: Any) -> None:
         counts = {binding.name: await self._count(binding) for binding in self.bindings if not binding.singleton}
         matched = dict.fromkeys(counts, 0)
-        for position in offsets:
-            spool.seek(position)
-            binding, entity = self._parse_line(spool.readline())
+        spool.seek(0)
+        for raw_line in spool:
+            binding, entity = self._parse_line(raw_line)
             if binding.singleton or not counts[binding.name]:
                 continue
             current = await binding.read(entity.uuid)
@@ -459,6 +452,50 @@ def _with_stream(binding: EntityBinding, repository: Any) -> EntityBinding:
     if callable(stream) and callable(count):
         return replace(binding, stream=stream, count=count)
     return binding
+
+
+class _SeenIdentifiers:
+    """Use a private on-disk index so duplicate detection does not grow in RAM."""
+
+    def __enter__(self) -> _SeenIdentifiers:
+        self._directory = tempfile.TemporaryDirectory(prefix="shopping-portability-index-")
+        connection: sqlite3.Connection | None = None
+        try:
+            connection = sqlite3.connect(Path(self._directory.name) / "seen.sqlite")
+            connection.execute("PRAGMA journal_mode=OFF")
+            connection.execute("CREATE TABLE seen (kind TEXT, identifier TEXT, PRIMARY KEY(kind, identifier))")
+        except BaseException:
+            if connection is not None:
+                connection.close()
+            self._directory.cleanup()
+            raise
+        assert connection is not None
+        self._connection = connection
+        return self
+
+    def add(self, kind: str, identifier: str) -> bool:
+        cursor = self._connection.execute(
+            "INSERT OR IGNORE INTO seen VALUES (?, ?)", (kind, identifier),
+        )
+        return cursor.rowcount == 1
+
+    def __exit__(self, *_: object) -> None:
+        try:
+            self._connection.close()
+        finally:
+            self._directory.cleanup()
+
+
+    def contains(self, kind: str, identifier: str) -> bool:
+        return self._connection.execute(
+            "SELECT 1 FROM seen WHERE kind = ? AND identifier = ?", (kind, identifier),
+        ).fetchone() is not None
+
+    def identifiers(self, kind: str) -> Iterator[str]:
+        for row in self._connection.execute(
+            "SELECT identifier FROM seen WHERE kind = ? ORDER BY identifier", (kind,),
+        ):
+            yield str(row[0])
 
 
 async def _file_lines(source: Any) -> AsyncIterator[bytes]:
