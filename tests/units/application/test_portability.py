@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+import asyncio
 from datetime import date
 from hashlib import sha256
 import json
+from pathlib import Path
+import tempfile
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 from uuid import UUID
@@ -290,6 +293,52 @@ async def test_apply_checks_checksum_and_duplicate_ids_before_writes() -> None:
     with pytest.raises(PortabilityValidationError) as error:
         await importer.apply(_lines(duplicate), expected_sha256=sha256(duplicate).hexdigest(), strategy="merge")
     assert error.value.code == "duplicate_uuid" and not target.items
+
+
+@pytest.mark.parametrize("mode", ["validate", "apply"])
+async def test_temporary_index_is_removed_on_cancellation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
+) -> None:
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    target = FakeRepository()
+    service = MealPlannerPortabilityService((EntityBinding(
+        "item", PortableItem, target.list_all, target.read, target.create, target.update),))
+    item = PortableItem(uuid=UUID(int=101), name="test")
+    content = (b'{"type":"item","schema_version":"1.0","data":'
+               + item.model_dump_json().encode() + b"}\n")
+
+    async def interrupted() -> AsyncIterator[bytes]:
+        yield content
+        raise asyncio.CancelledError()
+
+    with pytest.raises(asyncio.CancelledError):
+        if mode == "validate":
+            await service.validate(interrupted(), expected_sha256=sha256(content).hexdigest())
+        else:
+            await service.apply(interrupted(), expected_sha256=sha256(content).hexdigest(), strategy="merge")
+    assert not list(tmp_path.iterdir())
+    assert target.items == {}
+
+
+async def test_validation_detects_duplicate_at_end_of_large_stream() -> None:
+    target = FakeRepository()
+    service = MealPlannerPortabilityService((EntityBinding(
+        "item", PortableItem, target.list_all, target.read, target.create, target.update),))
+
+    def line(number: int) -> bytes:
+        item = PortableItem(uuid=UUID(int=number + 1), name="test")
+        return (b'{"type":"item","schema_version":"1.0","data":'
+                + item.model_dump_json().encode() + b"}\n")
+
+    async def stream() -> AsyncIterator[bytes]:
+        for number in range(10_000):
+            yield line(number)
+        yield line(0)
+
+    with pytest.raises(PortabilityValidationError) as error:
+        await service.validate(stream(), expected_sha256="0" * 64)
+    assert error.value.code == "duplicate_uuid"
+    assert target.items == {}
 
 
 async def test_preview_inventories_linked_memberships_and_rejects_duplicates() -> None:
