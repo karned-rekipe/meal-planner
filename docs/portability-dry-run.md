@@ -33,3 +33,8 @@ le parcours complet n'est pas prêt.
 Pour préparer un import dans un foyer neuf ou la reprise d’une opération, `target_counts` indique les objets présents et `empty_import_ready` précise si leur contenu permet cette stratégie. Ce résultat est un instantané : il doit être revérifié avant écriture. Les réglages uniques du planning peuvent être remplacés ; les médias déjà présents doivent également avoir leurs fichiers intègres.
 
 La réception supprime ses fichiers temporaires si le transfert échoue ou si la tâche est annulée. Une interruption brutale du processus nécessite une politique de nettoyage du stockage temporaire distincte.
+
+Pour les volumes importants, `collision_count` contient le nombre exact de
+collisions et `collisions` présente au plus les 100 premières ;
+`collisions_truncated` indique si d'autres éléments existent. Le contrôle de
+l'état cible reste calculé sur l'ensemble des objets, même non affichés.
