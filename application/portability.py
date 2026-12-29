@@ -49,6 +49,9 @@ class EntityBinding:
     same: Callable[[Any, Any], bool] | None = None
 
 
+MAX_COLLISION_SAMPLES = 100
+
+
 class PortabilityValidationError(ValueError):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
@@ -179,8 +182,9 @@ class MealPlannerPortabilityService:
                     identical[binding.name] += 1
                 else:
                     planned["update"] += 1
-                    collisions.append({"type": binding.name, "uuid": str(entity.uuid),
-                                       "target_uuid": str(existing.uuid)})
+                    if len(collisions) < MAX_COLLISION_SAMPLES:
+                        collisions.append({"type": binding.name, "uuid": str(entity.uuid),
+                                           "target_uuid": str(existing.uuid)})
             if digest.hexdigest() != expected_sha256:
                 raise PortabilityValidationError(
                     "content_checksum_invalid", "Checksum invalide"
@@ -218,8 +222,11 @@ class MealPlannerPortabilityService:
             "planned": planned,
             "target_state_sha256": target_state.hexdigest(),
             "collisions": collisions,
+            "collision_count": planned["update"],
+            "collisions_truncated": planned["update"] > len(collisions),
             "linked_membership_ids": linked_memberships,
-            "warnings": warnings,
+            "warnings": ([*warnings, "La liste des conflits est limitée aux 100 premiers éléments."]
+                         if planned["update"] > len(collisions) else warnings),
         }
     async def apply(
         self,
