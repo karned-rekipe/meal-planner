@@ -34,6 +34,7 @@ class MealSlotDefinitionSchema(BaseModel):
     label: str = Field(..., min_length=1, max_length=80)
     position: int = Field(..., ge=0)
     local_time: time | None = None
+    preparation_minutes: int | None = Field(default=None, ge=0, le=1440)
 
 
 def default_meal_slot_schemas() -> list[MealSlotDefinitionSchema]:

@@ -145,6 +145,8 @@ Une indisponibilité ou une réponse invalide de la source est exposée en REST 
 
 Chaque définition de créneau (`meal_slots`) possède une heure locale `local_time` et les préférences du tenant portent un fuseau IANA `timezone`. Les valeurs par défaut restent `12:00` pour `lunch`, `20:00` pour `dinner` et `Europe/Paris`. Une occurrence de recette peut fournir un `service_time` propre qui surcharge l'heure du créneau. Le service résout alors `service_at` en UTC et le restitue sur l'item.
 
+Chaque créneau porte aussi `preparation_minutes`, un entier de 0 à 1440 minutes, utilisé par Gwel pour distinguer la préparation du repas de celle à anticiper. Les anciens créneaux reçoivent 90 minutes à la lecture, sans migration des données. Une mise à jour omettant ce champ conserve la valeur existante du créneau ; une nouvelle définition utilise 90 minutes par défaut. Cette préférence ne modifie pas les tâches calculées ni enregistrées.
+
 Le snapshot détenu par Meal Planner copie les contraintes structurées exposées par Recipe. Une contrainte contient une clé stable, une durée, son type actif ou passif, ses dépendances, son étape source et éventuellement une avance de rappel. Le calcul remonte depuis `service_at` en suivant le graphe de dépendances. Les durées sont des durées écoulées en UTC : une attente de 24 heures reste bien égale à 24 heures lors d'un changement d'heure.
 
 Pour chaque occurrence de recette, les tâches générées ont un UUID déterministe lié au plan, à l'item, à la recette, à la contrainte et au type de tâche. Cette identité rend la réconciliation idempotente et permet de déplacer un repas sans recréer artificiellement ses tâches. Chaque tâche conserve la version et la date du snapshot Recipe qui l'a produite.

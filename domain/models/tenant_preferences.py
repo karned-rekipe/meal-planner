@@ -22,6 +22,7 @@ class MealSlotDefinition(BaseModel):
     label: str = Field(..., min_length=1, max_length=80)
     position: int = Field(..., ge=0)
     local_time: time = time(12, 0)
+    preparation_minutes: int = Field(default=90, ge=0, le=1440)
 
     @model_validator(mode="before")
     @classmethod

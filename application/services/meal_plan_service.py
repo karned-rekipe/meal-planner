@@ -555,8 +555,18 @@ class MealPlanService(BaseService[MealPlan]):
     ) -> TenantPreferences:
         existing = await self.get_tenant_preferences()
         self._assert_version(existing, expected_version)
+        existing_slots = {slot.code: slot for slot in existing.meal_slots}
+        meal_slots = [
+            slot.model_copy(update={
+                "preparation_minutes": existing_slots[slot.code].preparation_minutes,
+            })
+            if "preparation_minutes" not in slot.model_fields_set and slot.code in existing_slots
+            else slot
+            for slot in preferences.meal_slots
+        ]
         updated = preferences.model_copy(
             update={
+                "meal_slots": meal_slots,
                 "uuid": existing.uuid,
                 "created_at": existing.created_at,
                 "created_by": existing.created_by,

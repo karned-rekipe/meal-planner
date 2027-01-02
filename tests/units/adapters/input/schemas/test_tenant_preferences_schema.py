@@ -22,6 +22,15 @@ def test_legacy_meal_slot_gets_a_deterministic_local_time():
     )
 
 
+def test_preparation_minutes_defaults_and_bounds():
+    slot = MealSlotDefinition(code="lunch", label="Déjeuner", position=0)
+    assert slot.preparation_minutes == 90
+    assert MealSlotDefinition(code="lunch", label="Déjeuner", position=0, preparation_minutes=0).preparation_minutes == 0
+    for invalid in (-1, 1441):
+        with pytest.raises(ValidationError, match="preparation_minutes"):
+            MealSlotDefinition(code="lunch", label="Déjeuner", position=0, preparation_minutes=invalid)
+
+
 def test_tenant_preferences_reject_invalid_iana_timezone():
     with pytest.raises(ValidationError, match="valid IANA timezone"):
         TenantPreferencesUpdateSchema(timezone="Paris")
