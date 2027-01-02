@@ -85,6 +85,23 @@ def _etag(response) -> str:
     return value
 
 
+async def test_meal_preparation_durations_survive_legacy_preference_updates(client):
+    current = await client.get("/v1/tenant-preferences/")
+    payload = current.json()["data"]
+    payload["meal_slots"][0]["preparation_minutes"] = 45
+    payload["meal_slots"][1]["preparation_minutes"] = 0
+    saved = await client.put("/v1/tenant-preferences/", json=payload, headers={"If-Match": _etag(current)})
+    assert saved.status_code == 200
+    assert [slot["preparation_minutes"] for slot in saved.json()["data"]["meal_slots"]] == [45, 0]
+
+    legacy = saved.json()["data"]
+    for slot in legacy["meal_slots"]:
+        slot.pop("preparation_minutes")
+    updated = await client.put("/v1/tenant-preferences/", json=legacy, headers={"If-Match": _etag(saved)})
+    assert updated.status_code == 200
+    assert [slot["preparation_minutes"] for slot in updated.json()["data"]["meal_slots"]] == [45, 0]
+
+
 @pytest.fixture
 def service(repo, logger):
     return MealPlanService(
